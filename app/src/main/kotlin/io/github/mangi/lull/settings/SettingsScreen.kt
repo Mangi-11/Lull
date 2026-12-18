@@ -145,6 +145,14 @@ private fun RootSettingsPage(
                 enabled = editable,
                 onCheckedChange = LullSettingsRepository::setSharePostImage,
             )
+            SettingsSwitchRow(
+                icon = SettingsIcons.Download,
+                title = stringResource(R.string.settings_unlock_video_download_title),
+                subtitle = stringResource(R.string.settings_unlock_video_download_subtitle),
+                checked = settings.unlockVideoDownload,
+                enabled = editable,
+                onCheckedChange = LullSettingsRepository::setUnlockVideoDownload,
+            )
 
             SettingsHairlineDivider()
             SettingsSectionLabel(stringResource(R.string.settings_section_interface))

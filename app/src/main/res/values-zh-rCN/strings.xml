@@ -25,6 +25,9 @@
     <string name="settings_share_post_image_title">帖子分享卡片</string>
     <string name="settings_share_post_image_subtitle">在 X 分享面板中添加「分享卡片」入口，生成 X 原生风格分享图。</string>
 
+    <string name="settings_unlock_video_download_title">解锁全部视频下载</string>
+    <string name="settings_unlock_video_download_subtitle">忽略作者禁止下载限制，为所有 X 视频与 GIF 开放下载并自动规范命名。</string>
+
     <string name="share_action_share">分享</string>
     <string name="share_action_save">保存图片</string>
     <string name="share_action_cancel">取消</string>

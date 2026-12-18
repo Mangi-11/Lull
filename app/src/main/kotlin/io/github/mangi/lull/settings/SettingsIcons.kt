@@ -512,4 +512,16 @@ object SettingsIcons {
             lineTo(19f, 16f)
         }
     }
+
+    val Download: ImageVector by lazy {
+        outlineIcon("Download") {
+            moveTo(12f, 4.5f)
+            verticalLineTo(15f)
+            moveTo(7.5f, 10.8f)
+            lineTo(12f, 15.3f)
+            lineTo(16.5f, 10.8f)
+            moveTo(5f, 18.5f)
+            horizontalLineTo(19f)
+        }
+    }
 }

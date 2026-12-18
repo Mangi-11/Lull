@@ -87,6 +87,11 @@ object LullSettingsRepository {
         value = enabled,
     ) { it.copy(sharePostImage = enabled) }
 
+    fun setUnlockVideoDownload(enabled: Boolean) = updateBoolean(
+        key = LullSettingsSchema.KEY_UNLOCK_VIDEO_DOWNLOAD,
+        value = enabled,
+    ) { it.copy(unlockVideoDownload = enabled) }
+
     fun toggleHiddenDrawerItem(id: String, hide: Boolean) {
         if (id in LullSettingsSchema.PROTECTED_DRAWER_ITEMS) return
         updateStringSet(

@@ -15,6 +15,7 @@ object LullSettingsSchema {
     const val KEY_LOCAL_PREMIUM = "local_premium"
     const val KEY_BILINGUAL_TRANSLATION = "bilingual_translation"
     const val KEY_SHARE_POST_IMAGE = "share_post_image"
+    const val KEY_UNLOCK_VIDEO_DOWNLOAD = "unlock_video_download"
 
     const val KEY_HIDDEN_DRAWER_ITEMS = "hidden_drawer_items"
     const val KEY_HIDDEN_SETTINGS_ITEMS = "hidden_settings_items"
@@ -31,6 +32,7 @@ data class LullSettingsState(
     val localPremium: Boolean = true,
     val bilingualTranslation: Boolean = true,
     val sharePostImage: Boolean = true,
+    val unlockVideoDownload: Boolean = true,
     val hiddenDrawerItems: Set<String> = emptySet(),
     val hiddenSettingsItems: Set<String> = emptySet(),
     val hiddenBottomTabs: Set<String> = emptySet(),
@@ -42,6 +44,7 @@ data class LullSettingsState(
             localPremium = prefs.getBoolean(LullSettingsSchema.KEY_LOCAL_PREMIUM, true),
             bilingualTranslation = prefs.getBoolean(LullSettingsSchema.KEY_BILINGUAL_TRANSLATION, true),
             sharePostImage = prefs.getBoolean(LullSettingsSchema.KEY_SHARE_POST_IMAGE, true),
+            unlockVideoDownload = prefs.getBoolean(LullSettingsSchema.KEY_UNLOCK_VIDEO_DOWNLOAD, true),
             hiddenDrawerItems = prefs.getStringSet(LullSettingsSchema.KEY_HIDDEN_DRAWER_ITEMS, null)
                 ?.toSet()?.minus(LullSettingsSchema.PROTECTED_DRAWER_ITEMS) ?: emptySet(),
             hiddenSettingsItems = prefs.getStringSet(LullSettingsSchema.KEY_HIDDEN_SETTINGS_ITEMS, null)

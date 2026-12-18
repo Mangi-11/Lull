@@ -25,6 +25,9 @@
     <string name="settings_share_post_image_title">Post share card</string>
     <string name="settings_share_post_image_subtitle">Add a Share card action to the X share sheet to generate clean post cards.</string>
 
+    <string name="settings_unlock_video_download_title">Unlock all video downloads</string>
+    <string name="settings_unlock_video_download_subtitle">Bypass author download restrictions for all X videos and GIFs, with readable filenames.</string>
+
     <string name="share_action_share">Share</string>
     <string name="share_action_save">Save image</string>
     <string name="share_action_cancel">Cancel</string>

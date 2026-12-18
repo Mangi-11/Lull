@@ -13,6 +13,7 @@ import io.github.mangi.lull.core.logI
 import io.github.mangi.lull.core.logW
 import io.github.mangi.lull.hook.ads.GoogleAdsHook
 import io.github.mangi.lull.hook.ads.UrtTimelineItemFilterHook
+import io.github.mangi.lull.hook.media.UnlockVideoDownloadHook
 import io.github.mangi.lull.hook.premium.HideHomeUpgradeButtonHook
 import io.github.mangi.lull.hook.premium.LocalPremiumHook
 import io.github.mangi.lull.hook.share.SharePostImageHook
@@ -38,6 +39,7 @@ class LullModule : XposedModule() {
             BilingualTranslationHook,
             BilingualTranslationStatusHook,
             SharePostImageHook,
+            UnlockVideoDownloadHook,
         )
     }
 
