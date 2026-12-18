@@ -14,7 +14,7 @@ Lull is an Xposed module for the X (Twitter) Android app, providing ad filtering
 - **Hide settings items**: Selectively hides entries from X's Settings screen.
 - **Hide bottom tabs**: Selectively hides Explore, Grok, Notifications, and Chat tabs.
 - **Local Premium UI unlock**: Bypasses client-side Premium UI gates only (no server-side perks).
-- **Bilingual Grok translation**: Shows translation alongside original text, synced with the official translation sheet toggle.
+- **Bilingual Grok translation**: Shows translated text alongside the original post text.
 
 *More features are under development.*
 

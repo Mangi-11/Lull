@@ -16,8 +16,6 @@ import io.github.mangi.lull.hook.ads.UrtTimelineItemFilterHook
 import io.github.mangi.lull.hook.premium.HideHomeUpgradeButtonHook
 import io.github.mangi.lull.hook.premium.LocalPremiumHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationHook
-import io.github.mangi.lull.hook.translation.BilingualTranslationPreference
-import io.github.mangi.lull.hook.translation.BilingualTranslationSettingsHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationStatusHook
 import io.github.mangi.lull.hook.ui.HideBottomTabsHook
 import io.github.mangi.lull.hook.ui.HideDrawerItemsHook
@@ -38,7 +36,6 @@ class LullModule : XposedModule() {
             HideBottomTabsHook,
             BilingualTranslationHook,
             BilingualTranslationStatusHook,
-            BilingualTranslationSettingsHook,
         )
     }
 
@@ -53,15 +50,11 @@ class LullModule : XposedModule() {
         if (param.packageName != TARGET_PACKAGE) return
         logI(TAG, "onPackageReady: ${param.packageName}")
         LullHookConfig.attach(this)
-        BilingualTranslationPreference.attachConfigSync()
         val dexKit = DexKitRuntime.open(param.applicationInfo.sourceDir, this)
         try {
             val context = HookContext(this, param.classLoader, dexKit, param.applicationInfo)
             runCatching { HostComposeStateFactory.resolve(context) }
-                .onSuccess { factory ->
-                    LullHookConfig.bindStateFactory(factory)
-                    BilingualTranslationPreference.bindStateFactory(factory)
-                }
+                .onSuccess { LullHookConfig.bindStateFactory(it) }
                 .onFailure { logW(TAG, "Host Compose state unavailable; live UI refresh disabled", it) }
             HookInstaller.installAll(this, param.classLoader, TARGET_HOOKS, dexKit, param.applicationInfo)
         } finally {

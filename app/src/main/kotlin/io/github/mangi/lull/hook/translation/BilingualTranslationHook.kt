@@ -1,5 +1,6 @@
 package io.github.mangi.lull.hook.translation
 
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
@@ -54,8 +55,9 @@ object BilingualTranslationHook : TargetHook {
                     xposed.hook(method).intercept { chain ->
                         val previous = originalText.get()
                         try {
+                            LullHookConfig.observeRevision()
                             val instance = chain.getThisObject()
-                            val text = if (instance != null && BilingualTranslationPreference.isEnabled()) {
+                            val text = if (instance != null && LullHookConfig.state.bilingualTranslation) {
                                 presenter.originalText.read(instance)?.takeIf(String::isNotBlank)
                             } else {
                                 null

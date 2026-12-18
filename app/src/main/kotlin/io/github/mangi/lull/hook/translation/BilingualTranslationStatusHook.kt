@@ -1,6 +1,7 @@
 package io.github.mangi.lull.hook.translation
 
 import android.content.res.Resources
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
@@ -28,8 +29,9 @@ object BilingualTranslationStatusHook : TargetHook {
             if (renderer !in registered) {
                 xposed.hook(renderer).intercept { chain ->
                     val previous = replaceLabel.get()
+                    LullHookConfig.observeRevision()
                     val state = chain.getArg(0) as? Enum<*>
-                    val enabled = BilingualTranslationPreference.isEnabled()
+                    val enabled = LullHookConfig.state.bilingualTranslation
                     replaceLabel.set(enabled && state?.name in setOf("Translated", "Translating"))
                     try {
                         val args = chain.getArgs().toTypedArray()

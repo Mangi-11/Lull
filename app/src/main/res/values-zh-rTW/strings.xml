@@ -20,7 +20,7 @@
     <string name="settings_local_premium_subtitle">僅解鎖用戶端本地 UI 入口，不代表真實訂閱權益。</string>
 
     <string name="settings_bilingual_translation_title">Grok 雙語對照翻譯</string>
-    <string name="settings_bilingual_translation_subtitle">開啟後同時顯示譯文與原文，並與官方翻譯設定同步。</string>
+    <string name="settings_bilingual_translation_subtitle">開啟後同時顯示譯文與原文，關閉後恢復官方顯示。</string>
 
     <string name="settings_hide_drawer_title">隱藏側邊欄選項</string>
     <string name="settings_hide_drawer_hint">開啟對應開關後，將在 X 側邊欄中隱藏該選項，返回 X 即可生效。</string>

@@ -8,7 +8,6 @@ import io.github.mangi.lull.core.HostComposeState
 import io.github.mangi.lull.core.HostComposeStateFactory
 import io.github.mangi.lull.core.logI
 import io.github.mangi.lull.core.logW
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -33,16 +32,12 @@ object LullHookConfig {
     private var revisionState: HostComposeState<Int>? = null
 
     private val revisionCounter = AtomicInteger(0)
-    private val listeners = CopyOnWriteArrayList<(LullSettingsState) -> Unit>()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         val updated = runCatching { LullSettingsState.fromPreferences(prefs) }.getOrNull() ?: return@OnSharedPreferenceChangeListener
         state = updated
         bumpRevision()
-        for (listener in listeners) {
-            runCatching { listener(updated) }
-        }
         boundXposed?.logI(TAG, "Config updated (key=$key)")
     }
 
@@ -69,10 +64,6 @@ object LullHookConfig {
 
     internal fun bindStateFactory(factory: HostComposeStateFactory) {
         stateFactory = factory
-    }
-
-    fun addChangeListener(listener: (LullSettingsState) -> Unit) {
-        listeners.addIfAbsent(listener)
     }
 
     /** 在宿主 Composable 内调用以订阅配置版本；配置更新后触发宿主界面即时重组。 */
