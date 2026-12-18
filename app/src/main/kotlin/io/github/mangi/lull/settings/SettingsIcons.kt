@@ -494,4 +494,22 @@ object SettingsIcons {
             lineTo(10.5f, 18.5f)
         }
     }
+
+    val ImageCard: ImageVector by lazy {
+        outlineIcon("ImageCard") {
+            moveTo(4.5f, 5.5f)
+            horizontalLineTo(19.5f)
+            verticalLineTo(18.5f)
+            horizontalLineTo(4.5f)
+            close()
+            moveTo(9f, 10.5f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 9f, 8.1f)
+            arcTo(1.2f, 1.2f, 0f, true, true, 9f, 10.5f)
+            moveTo(5f, 16.5f)
+            lineTo(10f, 12.2f)
+            lineTo(13.2f, 15f)
+            lineTo(15.8f, 12.6f)
+            lineTo(19f, 16f)
+        }
+    }
 }

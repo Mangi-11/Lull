@@ -22,6 +22,32 @@
     <string name="settings_bilingual_translation_title">Bilingual Grok translation</string>
     <string name="settings_bilingual_translation_subtitle">Show translated text alongside the original post text.</string>
 
+    <string name="settings_share_post_image_title">Post share card</string>
+    <string name="settings_share_post_image_subtitle">Add a Share card action to the X share sheet to generate clean post cards.</string>
+
+    <string name="share_action_share">Share</string>
+    <string name="share_action_save">Save image</string>
+    <string name="share_action_cancel">Cancel</string>
+    <string name="share_option_light">Light</string>
+    <string name="share_option_dark">Dark</string>
+    <string name="share_option_stats">Stats</string>
+    <string name="share_option_context">Context</string>
+    <string name="share_option_context_count">Context (%1$d)</string>
+    <string name="share_option_watermark">Watermark</string>
+    <string name="share_option_translation_bilingual">Bilingual</string>
+    <string name="share_option_translation_translated">Translated</string>
+    <string name="share_option_translation_original">Original</string>
+    <string name="share_card_translated_by_grok">Translated by Grok</string>
+    <string name="share_card_views">%1$s Views</string>
+    <string name="share_card_replies">%1$s Replies</string>
+    <string name="share_card_reposts">%1$s Reposts</string>
+    <string name="share_card_likes">%1$s Likes</string>
+    <string name="share_card_bookmarks">%1$s Bookmarks</string>
+    <string name="share_saved_to_gallery">Image saved to gallery</string>
+    <string name="share_save_failed">Failed to save image</string>
+    <string name="share_export_failed">Failed to export image</string>
+    <string name="share_chooser_title">Share post image</string>
+
     <string name="settings_hide_drawer_title">Hide sidebar items</string>
     <string name="settings_hide_drawer_hint">Turn on items to hide them from the X navigation drawer. Changes apply immediately when returning to X.</string>
 

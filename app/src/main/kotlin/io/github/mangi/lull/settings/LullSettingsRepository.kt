@@ -82,6 +82,11 @@ object LullSettingsRepository {
         value = enabled,
     ) { it.copy(bilingualTranslation = enabled) }
 
+    fun setSharePostImage(enabled: Boolean) = updateBoolean(
+        key = LullSettingsSchema.KEY_SHARE_POST_IMAGE,
+        value = enabled,
+    ) { it.copy(sharePostImage = enabled) }
+
     fun toggleHiddenDrawerItem(id: String, hide: Boolean) {
         if (id in LullSettingsSchema.PROTECTED_DRAWER_ITEMS) return
         updateStringSet(

@@ -137,6 +137,14 @@ private fun RootSettingsPage(
                 enabled = editable,
                 onCheckedChange = LullSettingsRepository::setBilingualTranslation,
             )
+            SettingsSwitchRow(
+                icon = SettingsIcons.ImageCard,
+                title = stringResource(R.string.settings_share_post_image_title),
+                subtitle = stringResource(R.string.settings_share_post_image_subtitle),
+                checked = settings.sharePostImage,
+                enabled = editable,
+                onCheckedChange = LullSettingsRepository::setSharePostImage,
+            )
 
             SettingsHairlineDivider()
             SettingsSectionLabel(stringResource(R.string.settings_section_interface))

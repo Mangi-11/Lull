@@ -1,6 +1,5 @@
 package io.github.mangi.lull.hook.ui
 
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,10 +7,10 @@ import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
+import io.github.mangi.lull.core.HostActivityTracker
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logE
 import io.github.mangi.lull.core.logI
-import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.Locale
@@ -30,9 +29,6 @@ object SettingsRootHook : TargetHook {
     private val inRootSettings = ThreadLocal.withInitial { false }
     private val registered = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Method, Boolean>()))
 
-    @Volatile
-    private var currentActivity: WeakReference<Activity>? = null
-
     override val name = "SettingsRoot"
     override val expectedHooks = 3
 
@@ -41,13 +37,7 @@ object SettingsRootHook : TargetHook {
         val targets = SettingsRootTargets.resolve(context)
 
         scope.install("host activity tracker") {
-            val onResume = Activity::class.java.getDeclaredMethod("onResume")
-            if (onResume in registered) return@install
-            context.xposed.hook(onResume).intercept { chain ->
-                (chain.getThisObject() as? Activity)?.let { currentActivity = WeakReference(it) }
-                chain.proceed()
-            }
-            registered.add(onResume)
+            HostActivityTracker.ensureInstalled(context)
         }
 
         scope.install("settings root scope") {
@@ -79,7 +69,7 @@ object SettingsRootHook : TargetHook {
                 if (sections.isEmpty()) return@intercept chain.proceed()
 
                 val hidden = LullHookConfig.state.hiddenSettingsItems
-                val appContext = currentApplication()
+                val appContext = HostActivityTracker.currentApplication()
                 val transformedSections = ArrayList<Any?>(sections.size)
                 var injectedLullEntry = false
 
@@ -125,8 +115,8 @@ object SettingsRootHook : TargetHook {
     }
 
     private fun openModuleSettings(context: HookContext, appContext: Context?) {
-        val hostActivity = currentActivity?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
-        val targetContext: Context = hostActivity ?: appContext ?: currentApplication() ?: return
+        val hostActivity = HostActivityTracker.currentActivity()
+        val targetContext: Context = hostActivity ?: appContext ?: HostActivityTracker.currentApplication() ?: return
         runCatching {
             val intent = Intent().apply {
                 component = ComponentName(MODULE_PACKAGE, SETTINGS_ACTIVITY)
@@ -149,10 +139,4 @@ object SettingsRootHook : TargetHook {
             "模块设置"
         }
     }
-
-    private fun currentApplication(): Context? = runCatching {
-        Class.forName("android.app.ActivityThread")
-            .getMethod("currentApplication")
-            .invoke(null) as? Context
-    }.getOrNull()
 }

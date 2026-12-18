@@ -22,6 +22,32 @@
     <string name="settings_bilingual_translation_title">Grok 雙語對照翻譯</string>
     <string name="settings_bilingual_translation_subtitle">開啟後同時顯示譯文與原文，關閉後恢復官方顯示。</string>
 
+    <string name="settings_share_post_image_title">貼文分享卡片</string>
+    <string name="settings_share_post_image_subtitle">在 X 分享面板中加入「分享卡片」入口，產生 X 原生風格分享圖。</string>
+
+    <string name="share_action_share">分享</string>
+    <string name="share_action_save">儲存圖片</string>
+    <string name="share_action_cancel">取消</string>
+    <string name="share_option_light">淺色</string>
+    <string name="share_option_dark">深色</string>
+    <string name="share_option_stats">互動數據</string>
+    <string name="share_option_context">上文</string>
+    <string name="share_option_context_count">上文 (%1$d)</string>
+    <string name="share_option_watermark">浮水印</string>
+    <string name="share_option_translation_bilingual">雙語</string>
+    <string name="share_option_translation_translated">僅譯文</string>
+    <string name="share_option_translation_original">僅原文</string>
+    <string name="share_card_translated_by_grok">由 Grok 翻譯</string>
+    <string name="share_card_views">%1$s 次查看</string>
+    <string name="share_card_replies">%1$s 回覆</string>
+    <string name="share_card_reposts">%1$s 轉貼</string>
+    <string name="share_card_likes">%1$s 喜歡</string>
+    <string name="share_card_bookmarks">%1$s 書籤</string>
+    <string name="share_saved_to_gallery">圖片已儲存至相簿</string>
+    <string name="share_save_failed">儲存圖片失敗</string>
+    <string name="share_export_failed">產生圖片失敗</string>
+    <string name="share_chooser_title">分享貼文圖片</string>
+
     <string name="settings_hide_drawer_title">隱藏側邊欄選項</string>
     <string name="settings_hide_drawer_hint">開啟對應開關後，將在 X 側邊欄中隱藏該選項，返回 X 即可生效。</string>
 

@@ -15,6 +15,7 @@ import io.github.mangi.lull.hook.ads.GoogleAdsHook
 import io.github.mangi.lull.hook.ads.UrtTimelineItemFilterHook
 import io.github.mangi.lull.hook.premium.HideHomeUpgradeButtonHook
 import io.github.mangi.lull.hook.premium.LocalPremiumHook
+import io.github.mangi.lull.hook.share.SharePostImageHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationStatusHook
 import io.github.mangi.lull.hook.ui.HideBottomTabsHook
@@ -36,6 +37,7 @@ class LullModule : XposedModule() {
             HideBottomTabsHook,
             BilingualTranslationHook,
             BilingualTranslationStatusHook,
+            SharePostImageHook,
         )
     }
 
