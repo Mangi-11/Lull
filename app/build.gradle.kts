@@ -1,4 +1,5 @@
 import com.android.build.api.variant.ApplicationVariant
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -6,6 +7,25 @@ plugins {
 }
 
 val releaseVersionName = "0.1.0"
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use(::load)
+    }
+}
+
+fun signingProp(propName: String, envName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingProp("lull.storeFile", "LULL_STORE_FILE")?.let(::file)
+val releaseStorePassword = signingProp("lull.storePassword", "LULL_STORE_PASSWORD")
+val releaseKeyAlias = signingProp("lull.keyAlias", "LULL_KEY_ALIAS")
+val releaseKeyPassword = signingProp("lull.keyPassword", "LULL_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile?.isFile == true &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "io.github.mangi.lull"
@@ -26,11 +46,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             vcsInfo.include = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -67,12 +101,12 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant: ApplicationVariant ->
         variant.outputs.forEach { output ->
-            output.outputFileName.set("Lull-$releaseVersionName.apk")
+            output.outputFileName.set("Lull-v$releaseVersionName.apk")
         }
     }
     onVariants(selector().withBuildType("debug")) { variant: ApplicationVariant ->
         variant.outputs.forEach { output ->
-            output.outputFileName.set("Lull-$releaseVersionName-debug.apk")
+            output.outputFileName.set("Lull-v$releaseVersionName-debug.apk")
         }
     }
 }
