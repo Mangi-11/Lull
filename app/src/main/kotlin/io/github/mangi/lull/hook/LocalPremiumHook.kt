@@ -1,0 +1,83 @@
+package io.github.mangi.lull.hook
+
+import io.github.libxposed.api.XposedInterface
+import io.github.mangi.lull.core.HookContext
+import io.github.mangi.lull.core.HookInstallResult
+import io.github.mangi.lull.core.HookInstallScope
+import io.github.mangi.lull.core.TargetHook
+import io.github.mangi.lull.core.logD
+import io.github.mangi.lull.core.logI
+import java.lang.reflect.Method
+import java.util.Collections
+import java.util.WeakHashMap
+
+/** 仅调整客户端 feature switch 与本地订阅集合的读取结果，不修改订阅数据或网络请求。 */
+object LocalPremiumHook : TargetHook {
+    private const val TAG = "Lull/LocalPremium"
+
+    private val forcedKeys = setOf(
+        "subscriptions_enabled",
+        "subscriptions_gating_bypass",
+        "subscriptions_feature_1003",
+        "subscriptions_feature_1005",
+    )
+
+    // 只放行原有的 Premium 功能标识。
+    private val premiumFeatures = setOf(
+        "feature/twitter_blue",
+        "feature/premium_basic",
+        "feature/twitter_blue_verified",
+        "feature/premium_plus",
+    )
+
+    // onPackageReady 在同一进程内可能被回调多次，用它记录已注册过的方法，避免重复 hook。
+    private val registeredMethods =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Method, Boolean>()))
+
+    override val name = "LocalPremium"
+    override val expectedHooks = 2
+
+    override fun install(context: HookContext): HookInstallResult {
+        val scope = HookInstallScope(name, expectedHooks)
+        val targets = LocalPremiumTargets.resolve(context)
+        scope.install("feature switch gate") {
+            installFeatureSwitchGate(context.xposed, targets.featureSwitch)
+        }
+        scope.install("user preferences gate") {
+            installUserPreferencesGate(context.xposed, targets.subscriptions)
+        }
+        return scope.result()
+    }
+
+    private fun installFeatureSwitchGate(xposed: XposedInterface, getter: Method) {
+        if (getter in registeredMethods) return
+        xposed.hook(getter).intercept { chain ->
+            val result = chain.proceed()
+            val key = chain.getArg(0) as? String
+            if (key in forcedKeys) {
+                xposed.logD(TAG, "Forced premium gate: $key = true")
+                true
+            } else {
+                result
+            }
+        }
+        registeredMethods.add(getter)
+        xposed.logI(TAG, "Registered feature switch gate on $getter")
+    }
+
+    private fun installUserPreferencesGate(xposed: XposedInterface, method: Method) {
+        if (method in registeredMethods) return
+        xposed.hook(method).intercept { chain ->
+            val result = chain.proceed()
+            val features = chain.getArg(0) as? Array<*>
+            if (features != null && features.any { it is String && it in premiumFeatures }) {
+                xposed.logD(TAG, "Forced premium feature gate (local subscriptions)")
+                true
+            } else {
+                result
+            }
+        }
+        registeredMethods.add(method)
+        xposed.logI(TAG, "Registered local subscriptions gate on $method")
+    }
+}
