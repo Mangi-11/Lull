@@ -1,6 +1,7 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.premium
 
 import io.github.libxposed.api.XposedInterface
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
@@ -39,6 +40,8 @@ object HideHomeUpgradeButtonHook : TargetHook {
         }
 
         xposed.hook(method).intercept { chain ->
+            LullHookConfig.observeRevision()
+            if (!LullHookConfig.state.hideHomeUpgrade) return@intercept chain.proceed()
             val args = chain.getArgs().toTypedArray()
             if (targets.upgradeClass.isInstance(args[targets.modelIndex])) {
                 args[targets.modelIndex] = null

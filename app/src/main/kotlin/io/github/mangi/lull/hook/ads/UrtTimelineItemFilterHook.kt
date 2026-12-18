@@ -1,14 +1,13 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.ads
 
 import io.github.libxposed.api.XposedInterface
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logD
 import io.github.mangi.lull.core.logI
-import io.github.mangi.lull.hook.urt.UrtModelShape
-import io.github.mangi.lull.hook.urt.UrtTargetDiscovery
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
@@ -71,6 +70,7 @@ object UrtTimelineItemFilterHook : TargetHook {
 
         xposed.hook(emitMethod).intercept { chain ->
             val result = chain.proceed()
+            if (!LullHookConfig.state.timelineAdFilter) return@intercept result
             val items = result as? List<*> ?: return@intercept result
             val filtered = filterTimelineItems(items, shape)
             if (filtered.changed) {
@@ -97,6 +97,7 @@ object UrtTimelineItemFilterHook : TargetHook {
 
         xposed.hook(getItemsMethod).intercept { chain ->
             val result = chain.proceed()
+            if (!LullHookConfig.state.timelineAdFilter) return@intercept result
             val items = result as? List<*> ?: return@intercept result
             val filtered = filterModuleItems(items, shape)
             if (!filtered.changed) return@intercept items

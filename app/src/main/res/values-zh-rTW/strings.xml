@@ -1,4 +1,77 @@
 <resources>
     <string name="app_name">Lull</string>
     <string name="app_description">X/Twitter 廣告過濾與翻譯增強模組</string>
+
+    <string name="settings_service_inactive_title">未連線到 Xposed 服務</string>
+    <string name="settings_service_inactive_body">請在 LSPosed 管理器中啟用 Lull 並勾選 X 作用域後再修改設定。</string>
+
+    <string name="settings_section_general">功能增強</string>
+    <string name="settings_section_interface">介面精簡</string>
+    <string name="settings_section_about">關於</string>
+    <string name="settings_github_title">GitHub</string>
+
+    <string name="settings_timeline_ad_filter_title">時間線廣告與推薦過濾</string>
+    <string name="settings_timeline_ad_filter_subtitle">移除推廣貼文、推廣趨勢、升級提示與推薦跟隨模組。</string>
+
+    <string name="settings_hide_home_upgrade_title">隱藏首頁升級入口</string>
+    <string name="settings_hide_home_upgrade_subtitle">隱藏首頁頂欄的 Premium「升級」按鈕。</string>
+
+    <string name="settings_local_premium_title">本地 Premium UI 放行</string>
+    <string name="settings_local_premium_subtitle">僅解鎖用戶端本地 UI 入口，不代表真實訂閱權益。</string>
+
+    <string name="settings_bilingual_translation_title">Grok 雙語對照翻譯</string>
+    <string name="settings_bilingual_translation_subtitle">開啟後同時顯示譯文與原文，並與官方翻譯設定同步。</string>
+
+    <string name="settings_hide_drawer_title">隱藏側邊欄選項</string>
+    <string name="settings_hide_drawer_hint">開啟對應開關後，將在 X 側邊欄中隱藏該選項，返回 X 即可生效。</string>
+
+    <string name="settings_hide_settings_title">隱藏設定頁選項</string>
+    <string name="settings_hide_settings_hint">開啟對應開關後，將在 X 設定頁中隱藏該選項，Lull 入口始終保留。</string>
+
+    <string name="settings_hide_bottom_tabs_title">隱藏底部導覽列</string>
+    <string name="settings_hide_bottom_tabs_hint">開啟對應開關後，將在底部導覽列隱藏該分頁，首頁始終保留。</string>
+
+    <string name="settings_hidden_none">全部顯示</string>
+    <string name="settings_hidden_count">已隱藏 %1$d 項</string>
+    <string name="settings_reset_all">重設</string>
+
+    <string name="drawer_item_premium">Premium</string>
+    <string name="drawer_item_money">Money</string>
+    <string name="drawer_item_calls">通話</string>
+    <string name="drawer_item_communities">社群</string>
+    <string name="drawer_item_history">歷史 / 書籤</string>
+    <string name="drawer_item_lists">列表</string>
+    <string name="drawer_item_spaces">空間</string>
+    <string name="drawer_item_creator_studio">創作者工作室</string>
+    <string name="drawer_item_automate_work">自動化工作</string>
+    <string name="drawer_item_grok">Grok</string>
+    <string name="drawer_item_help_center">說明中心</string>
+    <string name="drawer_item_articles">文章</string>
+    <string name="drawer_item_monetization">營利</string>
+    <string name="drawer_item_community_notes">社群備註</string>
+    <string name="drawer_item_boost">推廣</string>
+    <string name="drawer_item_analytics">數據分析</string>
+    <string name="drawer_item_sports">體育</string>
+    <string name="drawer_item_offline_hub">離線內容</string>
+
+    <string name="x_settings_item_account">帳號</string>
+    <string name="x_settings_item_security">安全性與存取權</string>
+    <string name="x_settings_item_privacy">隱私與安全</string>
+    <string name="x_settings_item_notifications">通知</string>
+    <string name="x_settings_item_subscription">訂閱</string>
+    <string name="x_settings_item_timeline">時間線</string>
+    <string name="x_settings_item_chat">聊天</string>
+    <string name="x_settings_item_money">Money</string>
+    <string name="x_settings_item_explore">探索</string>
+    <string name="x_settings_item_spaces">空間</string>
+    <string name="x_settings_item_accessibility">無障礙</string>
+    <string name="x_settings_item_appearance">外觀</string>
+    <string name="x_settings_item_languages">語言</string>
+    <string name="x_settings_item_storage_and_data">儲存空間與資料</string>
+    <string name="x_settings_item_additional_resources">其他資源</string>
+
+    <string name="bottom_tab_explore">探索</string>
+    <string name="bottom_tab_grok">Grok</string>
+    <string name="bottom_tab_notifications">通知</string>
+    <string name="bottom_tab_dm">聊天</string>
 </resources>

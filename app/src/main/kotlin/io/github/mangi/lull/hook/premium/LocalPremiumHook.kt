@@ -1,6 +1,7 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.premium
 
 import io.github.libxposed.api.XposedInterface
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
@@ -53,6 +54,7 @@ object LocalPremiumHook : TargetHook {
         if (getter in registeredMethods) return
         xposed.hook(getter).intercept { chain ->
             val result = chain.proceed()
+            if (!LullHookConfig.state.localPremium) return@intercept result
             val key = chain.getArg(0) as? String
             if (key in forcedKeys) {
                 xposed.logD(TAG, "Forced premium gate: $key = true")
@@ -69,6 +71,7 @@ object LocalPremiumHook : TargetHook {
         if (method in registeredMethods) return
         xposed.hook(method).intercept { chain ->
             val result = chain.proceed()
+            if (!LullHookConfig.state.localPremium) return@intercept result
             val features = chain.getArg(0) as? Array<*>
             if (features != null && features.any { it is String && it in premiumFeatures }) {
                 xposed.logD(TAG, "Forced premium feature gate (local subscriptions)")

@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook.urt
+package io.github.mangi.lull.hook.ads
 
 import io.github.mangi.lull.core.fieldOfType
 import io.github.mangi.lull.core.fieldsOfType

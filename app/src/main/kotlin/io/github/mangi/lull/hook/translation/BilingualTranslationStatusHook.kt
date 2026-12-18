@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.translation
 
 import android.content.res.Resources
 import io.github.mangi.lull.core.HookContext
@@ -6,7 +6,6 @@ import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logI
-import io.github.mangi.lull.hook.translation.TranslationStatusTarget
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.Locale

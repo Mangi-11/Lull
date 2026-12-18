@@ -1,7 +1,8 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.ads
 
 import android.view.View
 import io.github.libxposed.api.XposedInterface
+import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
@@ -62,6 +63,7 @@ object GoogleAdsHook : TargetHook {
         }
 
         xposed.hook(method).intercept { chain ->
+            if (!LullHookConfig.state.timelineAdFilter) return@intercept chain.proceed()
             val view = chain.getThisObject() as? View
             view?.visibility = View.GONE
             xposed.logD(TAG, "Hidden Google native ad view")

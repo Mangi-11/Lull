@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.premium
 
 import org.luckypray.dexkit.wrap.DexMethod
 import io.github.mangi.lull.core.HookContext

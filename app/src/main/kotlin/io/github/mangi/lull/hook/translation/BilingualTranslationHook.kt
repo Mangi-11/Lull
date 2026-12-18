@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.translation
 
 import io.github.mangi.lull.core.HookContext
 import io.github.mangi.lull.core.HookInstallResult
@@ -6,7 +6,6 @@ import io.github.mangi.lull.core.HookInstallScope
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logD
 import io.github.mangi.lull.core.logI
-import io.github.mangi.lull.hook.translation.GrokTranslationTargets
 import java.lang.reflect.Executable
 import java.util.Collections
 import java.util.WeakHashMap

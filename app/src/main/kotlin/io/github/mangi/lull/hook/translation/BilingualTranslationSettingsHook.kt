@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook
+package io.github.mangi.lull.hook.translation
 
 import android.content.Context
 import io.github.mangi.lull.core.HookContext
@@ -6,7 +6,6 @@ import io.github.mangi.lull.core.HookInstallResult
 import io.github.mangi.lull.core.HookInstallScope
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logI
-import io.github.mangi.lull.hook.translation.TranslationSettingsTargets
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.Collections
@@ -26,7 +25,6 @@ object BilingualTranslationSettingsHook : TargetHook {
         val scope = HookInstallScope(name, expectedHooks)
         val targets = TranslationSettingsTargets.resolve(context)
         val xposed = context.xposed
-        BilingualTranslationPreference.bindStateFactory(targets.stateFactory)
         scope.install("translation settings scope") {
             if (targets.dialog !in registered) {
                 xposed.hook(targets.dialog).intercept { chain ->

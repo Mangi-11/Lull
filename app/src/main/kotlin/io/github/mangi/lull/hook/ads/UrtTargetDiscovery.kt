@@ -1,4 +1,4 @@
-package io.github.mangi.lull.hook.urt
+package io.github.mangi.lull.hook.ads
 
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.result.ClassData

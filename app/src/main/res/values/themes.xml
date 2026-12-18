@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.Lull" parent="@android:style/Theme.DeviceDefault" />
+    <style name="Theme.Lull" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFFFF</item>
+    </style>
 </resources>
