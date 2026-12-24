@@ -282,8 +282,12 @@ internal object SharePostExtractor {
         val match = DISPLAY_RANGE_REGEX.find(displayRangeObj.toString()) ?: return raw
         val start = match.groupValues[1].toIntOrNull() ?: return raw
         val end = match.groupValues[2].toIntOrNull() ?: return raw
-        if (start < 0 || end <= start || end > raw.length) return raw
-        return raw.substring(start, end)
+        // DisplayTextRange 按 Unicode 码点计数（与 X 宿主一致），emoji 等增补字符占 2 个 UTF-16 char。
+        val codePointCount = raw.codePointCount(0, raw.length)
+        if (start < 0 || end <= start || start >= codePointCount) return raw
+        val charStart = raw.offsetByCodePoints(0, start)
+        val charEnd = raw.offsetByCodePoints(charStart, end.coerceAtMost(codePointCount) - start)
+        return raw.substring(charStart, charEnd)
     }
 
     private fun replaceShortUrls(model: PostModelReflector, text: String, entityList: Any): String {
