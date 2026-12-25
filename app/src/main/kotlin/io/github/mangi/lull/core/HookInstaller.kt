@@ -8,13 +8,10 @@ object HookInstaller {
     private const val TAG = "Lull/HookInstaller"
 
     fun installAll(
-        xposed: XposedInterface,
-        classLoader: ClassLoader,
+        context: HookContext,
         hooks: List<TargetHook>,
-        dexKit: DexKitBridge? = null,
-        applicationInfo: ApplicationInfo? = null,
     ): List<HookInstallResult> {
-        val context = HookContext(xposed, classLoader, dexKit, applicationInfo)
+        val xposed = context.xposed
         val results = hooks.map { hook ->
             val result = runCatching {
                 hook.install(context)
@@ -32,6 +29,15 @@ object HookInstaller {
         logSummary(xposed, results)
         return results
     }
+
+    fun installAll(
+        xposed: XposedInterface,
+        classLoader: ClassLoader,
+        hooks: List<TargetHook>,
+        dexKit: DexKitBridge? = null,
+        applicationInfo: ApplicationInfo? = null,
+    ): List<HookInstallResult> =
+        installAll(HookContext(xposed, classLoader, dexKit, applicationInfo), hooks)
 
     private fun logResult(xposed: XposedInterface, result: HookInstallResult) {
         if (result.isComplete) {

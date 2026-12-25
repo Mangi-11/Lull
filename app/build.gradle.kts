@@ -1,4 +1,5 @@
 import com.android.build.api.variant.ApplicationVariant
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -26,6 +27,19 @@ val hasReleaseSigning = releaseStoreFile?.isFile == true &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+
+val sharedReferencesDir = File("/Users/mangi/AndroidStudioProjects/Lull/references")
+val dexkitHostNativePath: String = sequenceOf(
+    File(sharedReferencesDir, "tools/dexkit-2.3.1-macos-arm64"),
+    rootProject.file("references/tools/dexkit-2.3.1-macos-arm64"),
+).firstOrNull { it.isDirectory }?.absolutePath
+    ?: File(sharedReferencesDir, "tools/dexkit-2.3.1-macos-arm64").absolutePath
+
+val twitterApksPath: String = sequenceOf(
+    File(sharedReferencesDir, "apks/twitter"),
+    rootProject.file("references/apks/twitter"),
+).firstOrNull { it.isDirectory }?.absolutePath
+    ?: rootProject.file("references/apks/twitter").absolutePath
 
 android {
     namespace = "io.github.mangi.lull"
@@ -96,6 +110,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+    testOptions {
+        unitTests.all { testTask ->
+            val libraryPath = listOfNotNull(
+                dexkitHostNativePath,
+                System.getProperty("java.library.path")?.takeIf { it.isNotBlank() },
+            ).joinToString(File.pathSeparator)
+
+            testTask.systemProperty("java.library.path", libraryPath)
+            testTask.systemProperty("lull.dexkitNativeDir", dexkitHostNativePath)
+            testTask.systemProperty("lull.twitterApksDir", twitterApksPath)
+        }
+    }
 }
 
 androidComponents {
@@ -120,4 +146,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
+
+    //noinspection UseTomlInstead
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.libxposed.api)
 }

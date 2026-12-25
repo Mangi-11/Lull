@@ -54,15 +54,22 @@ class LullModule : XposedModule() {
         if (param.packageName != TARGET_PACKAGE) return
         logI(TAG, "onPackageReady: ${param.packageName}")
         LullHookConfig.attach(this)
-        val dexKit = DexKitRuntime.open(param.applicationInfo.sourceDir, this)
-        try {
-            val context = HookContext(this, param.classLoader, dexKit, param.applicationInfo)
+        HookContext(
+            xposed = this,
+            classLoader = param.classLoader,
+            applicationInfo = param.applicationInfo,
+            dexKitLoader = {
+                DexKitRuntime.open(
+                    classLoader = param.classLoader,
+                    apkPath = param.applicationInfo.sourceDir,
+                    xposed = this,
+                )
+            },
+        ).use { context ->
             runCatching { HostComposeStateFactory.resolve(context) }
                 .onSuccess { LullHookConfig.bindStateFactory(it) }
                 .onFailure { logW(TAG, "Host Compose state unavailable; live UI refresh disabled", it) }
-            HookInstaller.installAll(this, param.classLoader, TARGET_HOOKS, dexKit, param.applicationInfo)
-        } finally {
-            dexKit?.close()
+            HookInstaller.installAll(context, TARGET_HOOKS)
         }
     }
 }
