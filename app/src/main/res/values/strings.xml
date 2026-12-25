@@ -19,6 +19,9 @@
     <string name="settings_local_premium_title">Local Premium UI unlock</string>
     <string name="settings_local_premium_subtitle">Unlock client-side Premium UI gates only; does not grant server perks.</string>
 
+    <string name="settings_force_grok_translation_title">Force enable Grok translation</string>
+    <string name="settings_force_grok_translation_subtitle">Bypass server-side regional disablement (e.g. HK/MO proxies) for Grok post and auto-translation.</string>
+
     <string name="settings_bilingual_translation_title">Bilingual Grok translation</string>
     <string name="settings_bilingual_translation_subtitle">Show translated text alongside the original post text.</string>
 

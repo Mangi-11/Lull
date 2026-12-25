@@ -19,6 +19,7 @@ import io.github.mangi.lull.hook.premium.LocalPremiumHook
 import io.github.mangi.lull.hook.share.SharePostImageHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationHook
 import io.github.mangi.lull.hook.translation.BilingualTranslationStatusHook
+import io.github.mangi.lull.hook.translation.ForceGrokTranslationHook
 import io.github.mangi.lull.hook.ui.HideBottomTabsHook
 import io.github.mangi.lull.hook.ui.HideDrawerItemsHook
 import io.github.mangi.lull.hook.ui.SettingsRootHook
@@ -36,6 +37,7 @@ class LullModule : XposedModule() {
             HideDrawerItemsHook,
             SettingsRootHook,
             HideBottomTabsHook,
+            ForceGrokTranslationHook,
             BilingualTranslationHook,
             BilingualTranslationStatusHook,
             SharePostImageHook,

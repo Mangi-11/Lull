@@ -19,6 +19,9 @@
     <string name="settings_local_premium_title">本地 Premium UI 放行</string>
     <string name="settings_local_premium_subtitle">仅解锁客户端本地 UI 入口，不代表真实订阅权益。</string>
 
+    <string name="settings_force_grok_translation_title">强制开启 Grok 翻译</string>
+    <string name="settings_force_grok_translation_subtitle">忽略服务端地区限制（如港澳节点），强制启用帖子、简介等 Grok 翻译与自动翻译。</string>
+
     <string name="settings_bilingual_translation_title">Grok 双语对照翻译</string>
     <string name="settings_bilingual_translation_subtitle">开启后同时显示译文与原文，关闭后恢复官方显示。</string>
 
