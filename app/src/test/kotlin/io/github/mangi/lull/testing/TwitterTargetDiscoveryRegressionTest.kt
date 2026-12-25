@@ -2,6 +2,17 @@ package io.github.mangi.lull.testing
 
 import io.github.mangi.lull.core.HostComposeStateFactory
 import io.github.mangi.lull.core.SerializedModelLocator
+import io.github.mangi.lull.hook.ads.GoogleAdsHook
+import io.github.mangi.lull.hook.ads.UrtTargetDiscovery
+import io.github.mangi.lull.hook.media.VideoDownloadTargets
+import io.github.mangi.lull.hook.premium.HomeUpgradeTargets
+import io.github.mangi.lull.hook.premium.LocalPremiumTargets
+import io.github.mangi.lull.hook.share.ShareSheetTargets
+import io.github.mangi.lull.hook.translation.GrokTranslationTargets
+import io.github.mangi.lull.hook.translation.TranslationStatusTarget
+import io.github.mangi.lull.hook.ui.BottomTabsTargets
+import io.github.mangi.lull.hook.ui.DrawerItemsTargets
+import io.github.mangi.lull.hook.ui.SettingsRootTargets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -27,14 +38,8 @@ class TwitterTargetDiscoveryRegressionTest {
 
     companion object {
         /**
-         * Registry of target discovery contracts validated against every stored X APK version.
-         *
-         * Post-merge integration note: register all 11 hook `discover(dexKit)` functions here
-         * (e.g. `UrtTargetDiscovery::discover`, `LocalPremiumTargets::discover`,
-         * `HomeUpgradeTargets::discover`, `DrawerItemsTargets::discover`,
-         * `SettingsRootTargets::discover`, `BottomTabsTargets::discover`,
-         * `GrokTranslationTargets::discover`, `TranslationStatusTarget::discover`,
-         * `ShareSheetTargets::discover`, `VideoDownloadTargets::discover`).
+         * Registry of all target discovery contracts (including decoupled stage sub-contracts)
+         * validated against every stored X APK version.
          */
         internal val TARGET_CONTRACTS: List<TargetDiscoveryContract> = listOf(
             TargetDiscoveryContract(
@@ -55,9 +60,228 @@ class TwitterTargetDiscoveryRegressionTest {
                     assertEquals("[$versionTag] setter return", "void", setter.returnTypeName)
                 },
             ),
+            TargetDiscoveryContract(
+                name = "urt",
+                discover = UrtTargetDiscovery::discover,
+                requiredKeys = setOf(
+                    "timelineItem",
+                    "post",
+                    "rtbAd",
+                    "user",
+                    "trend",
+                    "module",
+                    "moduleItem",
+                    "moduleItemItem",
+                    "moduleItemIsDispensable",
+                    "moduleItemConstructor",
+                    "postPromotedMetadata",
+                    "rtbAdPromotedMetadata",
+                    "userPromotedMetadata",
+                    "trendTimelineTrend",
+                    "timelineTrendPromotedMetadata",
+                    "clientEventInfoComponent",
+                    "moduleInnerContent",
+                    "moduleConstructor",
+                    "moduleField0",
+                    "timelineItemGetEntryId",
+                    "timelineItemGetClientEventInfo",
+                    "moduleItems",
+                    "collector",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "google-ads",
+                discover = GoogleAdsHook::discover,
+                requiredKeys = setOf("featureSwitch0"),
+                verify = { versionTag, _, targets ->
+                    assertTrue(
+                        "[$versionTag/google-ads] expected NativeAdView defense targets",
+                        "nativeAdViewCtor0" in targets || "nativeAdViewSuppress0" in targets,
+                    )
+                },
+            ),
+            TargetDiscoveryContract(
+                name = "premium",
+                discover = LocalPremiumTargets::discover,
+                requiredKeys = setOf("featureSwitch0", "subscriptions"),
+            ),
+            TargetDiscoveryContract(
+                name = "home-upgrade",
+                discover = HomeUpgradeTargets::discover,
+                requiredKeys = setOf("model"),
+                verify = { versionTag, _, targets ->
+                    assertTrue(
+                        "[$versionTag/home-upgrade] expected Tier-1 Composable host or Tier-2 HomeTabbedState ctor",
+                        "host" in targets || "stateConstructor" in targets,
+                    )
+                },
+            ),
+            TargetDiscoveryContract(
+                name = "drawer-items",
+                discover = DrawerItemsTargets::discover,
+                requiredKeys = setOf("itemIdMapper", "drawerState", "drawerItemsMapper", "drawerComposables"),
+            ),
+            TargetDiscoveryContract(
+                name = "drawer-items-mapper",
+                discover = DrawerItemsTargets::discoverMapper,
+                requiredKeys = setOf("itemIdMapper", "drawerState", "drawerItemsMapper"),
+            ),
+            TargetDiscoveryContract(
+                name = "drawer-items-ui",
+                discover = DrawerItemsTargets::discoverComposables,
+                requiredKeys = setOf("itemIdMapper", "drawerState", "drawerComposables"),
+            ),
+            TargetDiscoveryContract(
+                name = "settings-root",
+                discover = SettingsRootTargets::discover,
+                requiredKeys = setOf(
+                    "rootRenderer",
+                    "listRenderer",
+                    "listState",
+                    "stateCtor",
+                    "stateFields",
+                    "listSection",
+                    "sectionCtor",
+                    "sectionFields",
+                    "listItem",
+                    "itemCtor",
+                    "itemTitleField",
+                    "itemIconField",
+                    "itemNavTargetField",
+                    "literalCtor",
+                    "iconCtor",
+                    "navConfig",
+                    "navConfigField",
+                    "navArgs",
+                    "navArgsField",
+                    "navPremium",
+                    "kSerializerClass",
+                    "kSerializerDescriptorGetter",
+                    "serialDescriptorNameGetter",
+                    "unitField",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "bottom-tabs",
+                discover = BottomTabsTargets::discover,
+                requiredKeys = setOf(
+                    "badgesState",
+                    "tabType",
+                    "badgesCtor",
+                    "badgesFields",
+                    "tabDataField",
+                    "glass",
+                    "classic",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "bottom-tabs-glass",
+                discover = BottomTabsTargets::discoverGlass,
+                requiredKeys = setOf("badgesState", "tabType", "badgesCtor", "badgesFields", "tabDataField", "glass"),
+            ),
+            TargetDiscoveryContract(
+                name = "bottom-tabs-classic",
+                discover = BottomTabsTargets::discoverClassic,
+                requiredKeys = setOf("badgesState", "tabType", "badgesCtor", "badgesFields", "tabDataField", "classic"),
+            ),
+            TargetDiscoveryContract(
+                name = "grok-translation",
+                discover = GrokTranslationTargets::discover,
+                requiredKeys = setOf(
+                    "stateConstructor",
+                    "completed",
+                    "streaming",
+                    "post",
+                    "postConstructor",
+                    "postText",
+                    "postEntities",
+                    "postPoll",
+                    "completedConstructor",
+                    "completedContent",
+                    "completedSourceLanguage",
+                    "streamingConstructor",
+                    "streamingContent",
+                    "noteResultField",
+                    "noteTextField",
+                    "regularTextGetter",
+                    "notePostGetter",
+                    "presenter0",
+                    "presenterPostField0",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "translation-status",
+                discover = TranslationStatusTarget::discover,
+                requiredKeys = setOf("state", "renderer"),
+            ),
+            TargetDiscoveryContract(
+                name = "share-sheet",
+                discover = ShareSheetTargets::discover,
+                requiredKeys = setOf(
+                    "shareSheetComponent",
+                    "shareSheetRoot",
+                    "shareSheetBar",
+                    "screenshotInterface",
+                    "shareSheetOnEvent",
+                    "externalAppInfoConstructor",
+                    "shareMethodTextField",
+                    "externalAppClicked",
+                    "externalAppClickedAppField",
+                    "backButtonEventField",
+                    "componentPostField",
+                    "contextualPost",
+                    "canonicalPost",
+                    "postStatusUrlMethod",
+                    "minimalUser",
+                    "profileUser",
+                    "notePost",
+                    "urlEntity",
+                    "inlineActionEntry",
+                    "mediaBase",
+                    "mediaImage",
+                    "mediaGif",
+                    "mediaVideo",
+                    "aspectRatioFloatMethod",
+                    "translationCacheLookupMethod",
+                    "postRepositoryFlowMethod",
+                    "flowCollectMethod",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "video-download",
+                discover = VideoDownloadTargets::discover,
+                requiredKeys = setOf(
+                    "videoIsDownloadable",
+                    "gifIsDownloadable",
+                    "contextualPost",
+                    "postStatusUrlMethod",
+                    "videoDownloadTrigger.0",
+                    "fileDownloaderStart",
+                ),
+            ),
+            TargetDiscoveryContract(
+                name = "video-download-video-gate",
+                discover = VideoDownloadTargets::discoverVideoGate,
+                requiredKeys = setOf("videoIsDownloadable"),
+            ),
+            TargetDiscoveryContract(
+                name = "video-download-gif-gate",
+                discover = VideoDownloadTargets::discoverGifGate,
+                requiredKeys = setOf("gifIsDownloadable"),
+            ),
+            TargetDiscoveryContract(
+                name = "video-download-author",
+                discover = VideoDownloadTargets::discoverAuthorTracker,
+                requiredKeys = setOf("contextualPost", "postStatusUrlMethod", "videoDownloadTrigger.0"),
+            ),
+            TargetDiscoveryContract(
+                name = "video-download-renamer",
+                discover = VideoDownloadTargets::discoverFilenameRenamer,
+                requiredKeys = setOf("fileDownloaderStart"),
+            ),
         )
 
-        /** All 20 `kotlinx.serialization` models anchored by Lull hooks. */
+        /** All 24 `kotlinx.serialization` models anchored by Lull hooks. */
         private val SERIALIZED_MODELS: List<String> = listOf(
             "com.x.models.timelines.items.UrtTimelinePost",
             "com.x.models.timelines.items.UrtTimelineRtbImageAd",
@@ -69,7 +293,10 @@ class TwitterTargetDiscoveryRegressionTest {
             "com.x.models.TimelinePromotedMetadata",
             "com.x.models.ClientEventInfo",
             "com.x.models.ContextualPost",
+            "com.x.models.RePostedPost",
             "com.x.models.CanonicalPost",
+            "com.x.models.MinimalUser",
+            "com.x.models.ProfileUser",
             "com.x.models.InlineActionEntry",
             "com.x.models.MediaContent.MediaContentImage",
             "com.x.models.MediaContent.MediaContentGif",
@@ -78,6 +305,7 @@ class TwitterTargetDiscoveryRegressionTest {
             "com.x.models.notes.NotePostResult.NotePost",
             "com.x.models.text.PostEntityList",
             "com.x.models.text.UrlEntity",
+            "com.x.models.text.DisplayTextRange",
             "com.x.groktranslate.TranslatedPost",
         )
 
@@ -127,6 +355,20 @@ class TwitterTargetDiscoveryRegressionTest {
                 "url" to "java.lang.String",
                 "startIdx" to "int",
                 "endIdx" to "int",
+            ),
+            "com.x.models.text.DisplayTextRange" to mapOf(
+                "startIdx" to "int",
+                "endIdx" to "int",
+            ),
+            "com.x.models.MinimalUser" to mapOf(
+                "name" to "java.lang.String",
+                "screenName" to "java.lang.String",
+                "profileImageUrl" to "java.lang.String",
+            ),
+            "com.x.models.ProfileUser" to mapOf(
+                "name" to "java.lang.String",
+                "screenName" to "java.lang.String",
+                "profileImageUrl" to "java.lang.String",
             ),
             "com.x.groktranslate.TranslatedPost" to mapOf(
                 "text" to "java.lang.String",

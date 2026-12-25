@@ -1,11 +1,10 @@
 package io.github.mangi.lull.hook.media
 
 import io.github.mangi.lull.core.HookContext
+import io.github.mangi.lull.core.SerializedModelLocator
 import io.github.mangi.lull.core.requireSingle
 import io.github.mangi.lull.core.resolveCachedTargets
 import org.luckypray.dexkit.DexKitBridge
-import org.luckypray.dexkit.result.ClassData
-import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.FieldUsingType
 import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexClass
@@ -90,7 +89,7 @@ internal object VideoDownloadTargets {
     )
 
     internal fun discoverAuthorTracker(dexKit: DexKitBridge): Map<String, String> {
-        val (contextualPost, _) = findSerializedModelFields(dexKit, CONTEXTUAL_POST_SERIAL_NAME)
+        val contextualPost = SerializedModelLocator.find(dexKit, CONTEXTUAL_POST_SERIAL_NAME)
         val triggers = dexKit.findMethod {
             matcher {
                 usingEqStrings("subscriptions_watermarked_video_download_enabled")
@@ -193,11 +192,9 @@ internal object VideoDownloadTargets {
     }
 
     private fun findIsDownloadableGetter(dexKit: DexKitBridge, serialName: String): MethodData {
-        val (modelClass, fieldMap) = findSerializedModelFields(dexKit, serialName)
-        val downloadableField = checkNotNull(fieldMap["isDownloadable"]) {
-            "'isDownloadable' property not found on $serialName (${modelClass.name})"
-        }
-        return modelClass.methods.filter { method ->
+        val model = SerializedModelLocator.inspect(dexKit, serialName)
+        val downloadableField = model.field("isDownloadable")
+        return model.clazz.methods.filter { method ->
             !Modifier.isStatic(method.modifiers) &&
                 method.paramCount == 0 &&
                 method.returnTypeName == "boolean" &&
@@ -205,71 +202,5 @@ internal object VideoDownloadTargets {
                     it.usingType == FieldUsingType.Read && it.field.descriptor == downloadableField.descriptor
                 } == true
         }.requireSingle("$serialName isDownloadable getter")
-    }
-
-    private fun findSerializedModelFields(
-        dexKit: DexKitBridge,
-        serialName: String,
-    ): Pair<ClassData, Map<String, FieldData>> {
-        val initMethod = dexKit.findMethod {
-            matcher {
-                anyOf {
-                    add { name("<clinit>") }
-                    add { name("<init>") }
-                }
-                usingEqStrings(serialName)
-            }
-        }.requireSingle("$serialName serializer init")
-        val serializer = checkNotNull(initMethod.declaredClass) { "$serialName serializer class missing" }
-
-        val deserialize = serializer.methods.filter {
-            it.name == "deserialize" && it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-        }.requireSingle("$serialName deserialize")
-
-        val serialize = serializer.methods.filter {
-            it.name == "serialize" &&
-                it.paramTypeNames == listOf("kotlinx.serialization.encoding.Encoder", "java.lang.Object")
-        }.requireSingle("$serialName serialize")
-
-        val encodedOwners = buildSet {
-            serialize.usingFields
-                .filter { it.usingType == FieldUsingType.Read && !Modifier.isStatic(it.field.modifiers) }
-                .mapTo(this) { it.field.declaredClassName }
-            serialize.invokes
-                .filter { Modifier.isStatic(it.modifiers) && it.paramCount >= 2 }
-                .mapNotNullTo(this) { it.paramTypeNames.firstOrNull() }
-        }
-
-        val syntheticCtor = deserialize.invokes.filter {
-            it.isConstructor &&
-                (encodedOwners.isEmpty() || it.declaredClassName in encodedOwners) &&
-                it.paramTypeNames.firstOrNull() == "int"
-        }.requireSingle("$serialName synthetic serialization constructor")
-
-        val modelClass = checkNotNull(syntheticCtor.declaredClass) { "$serialName model class missing" }
-        val initStrings = initMethod.usingStrings
-        val serialIdx = initStrings.indexOf(serialName)
-        check(serialIdx >= 0) { "$serialName missing from serializer init strings" }
-        val propertyNames = initStrings.subList(serialIdx + 1, initStrings.size)
-
-        val writtenFields = syntheticCtor.usingFields
-            .filter {
-                it.usingType == FieldUsingType.Write &&
-                    it.field.declaredClassName == modelClass.name &&
-                    !Modifier.isStatic(it.field.modifiers)
-            }
-            .map { it.field }
-            .distinctBy { it.descriptor }
-
-        check(writtenFields.size >= propertyNames.size) {
-            "$serialName (${modelClass.name}) synthetic ctor writes ${writtenFields.size} fields, expected >= ${propertyNames.size}"
-        }
-
-        val fields = buildMap(propertyNames.size) {
-            for (index in propertyNames.indices) {
-                put(propertyNames[index], writtenFields[index])
-            }
-        }
-        return modelClass to fields
     }
 }

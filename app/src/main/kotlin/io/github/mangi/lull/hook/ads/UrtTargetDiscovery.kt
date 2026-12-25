@@ -1,10 +1,10 @@
 package io.github.mangi.lull.hook.ads
 
 import io.github.mangi.lull.core.HookContext
+import io.github.mangi.lull.core.SerializedModel
 import io.github.mangi.lull.core.SerializedModelLocator
 import io.github.mangi.lull.core.requireSingle
 import io.github.mangi.lull.core.resolveCachedTargets
-import org.luckypray.dexkit.DexAccessFlags
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.FieldData
@@ -19,22 +19,6 @@ internal object UrtTargetDiscovery {
     private const val CACHE_NAME = "urt"
     internal const val REVISION = 7
 
-    private class SerializedModelSchema(
-        val model: ClassData,
-        val serialConstructor: MethodData,
-        val primaryConstructor: MethodData?,
-        val orderedFields: List<FieldData>,
-        val fieldsByName: Map<String, FieldData>,
-    ) {
-        val preferredConstructor: MethodData
-            get() = primaryConstructor ?: serialConstructor
-
-        fun field(propertyName: String): FieldData =
-            checkNotNull(fieldsByName[propertyName]) {
-                "Property '$propertyName' not found in ${model.name}; available=${fieldsByName.keys}"
-            }
-    }
-
     fun resolve(context: HookContext): UrtModelShape = resolveCachedTargets(
         context = context,
         name = CACHE_NAME,
@@ -45,10 +29,10 @@ internal object UrtTargetDiscovery {
 
     internal fun discover(dexKit: DexKitBridge): Map<String, String> {
         val targets = linkedMapOf<String, String>()
-        fun schema(role: String?, serialName: String): SerializedModelSchema =
-            inspectSerializedModel(dexKit, serialName).also { resolved ->
+        fun schema(role: String?, serialName: String): SerializedModel =
+            SerializedModelLocator.inspect(dexKit, serialName).also { resolved ->
                 if (role != null) {
-                    targets[role] = resolved.model.descriptor
+                    targets[role] = resolved.clazz.descriptor
                 }
             }
 
@@ -72,10 +56,10 @@ internal object UrtTargetDiscovery {
         targets["moduleItemIsDispensable"] = moduleItemDispensableField.descriptor
         targets["moduleItemConstructor"] = moduleItem.preferredConstructor.descriptor
 
-        fun promotedField(holder: SerializedModelSchema): FieldData {
+        fun promotedField(holder: SerializedModel): FieldData {
             val field = holder.field("promotedMetadata")
             check(field.typeName == promotedMetadata.name) {
-                "Unexpected promotedMetadata type on ${holder.model.name}: ${field.typeName}"
+                "Unexpected promotedMetadata type on ${holder.clazz.name}: ${field.typeName}"
             }
             return field
         }
@@ -84,8 +68,8 @@ internal object UrtTargetDiscovery {
         targets["rtbAdPromotedMetadata"] = promotedField(rtbAd).descriptor
         targets["userPromotedMetadata"] = promotedField(user).descriptor
         val trendField = trend.field("timelineTrend")
-        check(trendField.typeName == timelineTrend.model.name) {
-            "Unexpected timelineTrend type on ${trend.model.name}: ${trendField.typeName}"
+        check(trendField.typeName == timelineTrend.clazz.name) {
+            "Unexpected timelineTrend type on ${trend.clazz.name}: ${trendField.typeName}"
         }
         targets["trendTimelineTrend"] = trendField.descriptor
         targets["timelineTrendPromotedMetadata"] = promotedField(timelineTrend).descriptor
@@ -98,7 +82,7 @@ internal object UrtTargetDiscovery {
         val moduleClientEvent = module.field("clientEventInfo")
         targets["moduleInnerContent"] = moduleInnerContent.descriptor
         targets["moduleConstructor"] = module.preferredConstructor.descriptor
-        module.orderedFields.forEachIndexed { index, field ->
+        module.fields.values.forEachIndexed { index, field ->
             targets["moduleField$index"] = field.descriptor
         }
 
@@ -106,20 +90,20 @@ internal object UrtTargetDiscovery {
         // 即使接口以后新增更多 String getter 也不会发生歧义。
         val timelineItemEntryIdGetter = resolveInterfaceGetter(
             interfaceClass = timelineItem,
-            implClass = module.model,
+            implClass = module.clazz,
             backingField = moduleEntryId,
             description = "TimelineItem.entryId getter",
         )
         val timelineItemClientEventGetter = resolveInterfaceGetter(
             interfaceClass = timelineItem,
-            implClass = module.model,
+            implClass = module.clazz,
             backingField = moduleClientEvent,
             description = "TimelineItem.clientEventInfo getter",
         )
         targets["timelineItemGetEntryId"] = timelineItemEntryIdGetter.descriptor
         targets["timelineItemGetClientEventInfo"] = timelineItemClientEventGetter.descriptor
 
-        val moduleItems = module.model.findMethod {
+        val moduleItems = module.clazz.findMethod {
             matcher {
                 returnType("java.util.List")
                 paramCount(0)
@@ -128,12 +112,12 @@ internal object UrtTargetDiscovery {
             !Modifier.isStatic(method.modifiers) &&
                 method.usingFields.any { access ->
                     access.usingType == FieldUsingType.Read &&
-                        access.field.declaredClassName == module.model.name &&
+                        access.field.declaredClassName == module.clazz.name &&
                         !Modifier.isStatic(access.field.modifiers) &&
                         access.field.typeName != "java.util.List"
                 } &&
                 method.usingFields.none { access ->
-                    access.field.declaredClassName == module.model.name &&
+                    access.field.declaredClassName == module.clazz.name &&
                         access.field.typeName == "java.util.List"
                 }
         }.requireSingle("URT module lazy items accessor")
@@ -158,85 +142,6 @@ internal object UrtTargetDiscovery {
         targets["collector"] = finalListTransform.descriptor
 
         return targets
-    }
-
-    private fun inspectSerializedModel(
-        dexKit: DexKitBridge,
-        serialName: String,
-    ): SerializedModelSchema {
-        val serializerInit = dexKit.findMethod {
-            matcher {
-                addAnyOf { name("<clinit>") }
-                addAnyOf { name("<init>") }
-                usingEqStrings(serialName)
-            }
-        }.filter { method ->
-            method.declaredClass?.methods?.any {
-                it.name == "deserialize" &&
-                    it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-            } == true
-        }.requireSingle("$serialName serializer initializer")
-
-        val serializer = checkNotNull(serializerInit.declaredClass) { "$serialName serializer class" }
-        val propertyNames = serializerInit.usingStrings
-            .dropWhile { it != serialName }
-            .drop(1)
-        check(propertyNames.isNotEmpty()) { "No property names registered for $serialName" }
-
-        val deserialize = serializer.methods.filter {
-            it.name == "deserialize" &&
-                it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-        }.requireSingle("$serialName deserialize")
-
-        val serialCtor = deserialize.invokes.filter {
-            it.isConstructor &&
-                it.declaredClassName != "java.lang.Object" &&
-                !it.declaredClassName.startsWith("kotlinx.serialization.")
-        }.distinctBy { it.descriptor }.requireSingle("$serialName synthetic serialization constructor")
-
-        val model = checkNotNull(serialCtor.declaredClass) { "$serialName model class" }
-        val bitmaskCount = (propertyNames.size + 31) / 32
-        val ctorParams = serialCtor.paramTypeNames
-        check(
-            ctorParams.size >= bitmaskCount + propertyNames.size &&
-                ctorParams.take(bitmaskCount).all { it == "int" },
-        ) { "Unexpected serialization constructor signature for $serialName: ${serialCtor.descriptor}" }
-
-        val writtenFields = serialCtor.usingFields.filter { access ->
-            access.usingType == FieldUsingType.Write &&
-                access.field.declaredClassName == model.name &&
-                !Modifier.isStatic(access.field.modifiers)
-        }.map { it.field }.distinctBy { it.descriptor }
-        check(writtenFields.size >= propertyNames.size) {
-            "Insufficient written fields in ${serialCtor.descriptor}: expected ${propertyNames.size}, got ${writtenFields.size}"
-        }
-
-        val orderedFields = writtenFields.take(propertyNames.size)
-        val fieldsByName = LinkedHashMap<String, FieldData>(propertyNames.size)
-        for (index in propertyNames.indices) {
-            val expectedType = ctorParams[bitmaskCount + index]
-            val field = orderedFields[index]
-            check(field.typeName == expectedType) {
-                "Serialized field type mismatch at $serialName[$index] (${propertyNames[index]}): " +
-                    "field=${field.typeName}, expected=$expectedType"
-            }
-            fieldsByName[propertyNames[index]] = field
-        }
-
-        val expectedPrimaryParams = orderedFields.map { it.typeName }
-        val primaryConstructor = model.methods.filter { method ->
-            method.isConstructor &&
-                !DexAccessFlags.isSynthetic(method.accessFlags) &&
-                method.paramTypeNames == expectedPrimaryParams
-        }.singleOrNull()
-
-        return SerializedModelSchema(
-            model = model,
-            serialConstructor = serialCtor,
-            primaryConstructor = primaryConstructor,
-            orderedFields = orderedFields,
-            fieldsByName = fieldsByName,
-        )
     }
 
     private fun resolveInterfaceGetter(

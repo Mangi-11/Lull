@@ -2,6 +2,7 @@ package io.github.mangi.lull.hook.share
 
 import android.graphics.drawable.Drawable
 import io.github.mangi.lull.core.HookContext
+import io.github.mangi.lull.core.SerializedModelLocator
 import io.github.mangi.lull.core.logW
 import io.github.mangi.lull.core.requireSingle
 import io.github.mangi.lull.core.resolveCachedTargets
@@ -235,20 +236,20 @@ internal class ShareSheetTargets private constructor(
                 }.requireSingle("XShareSheet external apps bar composable")
             }
 
-            val contextualPost = inspectSerializedModel(dexKit, "com.x.models.ContextualPost")
-            val rePostedPost = inspectSerializedModel(dexKit, "com.x.models.RePostedPost")
-            val canonicalPost = inspectSerializedModel(dexKit, "com.x.models.CanonicalPost")
-            val minimalUser = inspectSerializedModel(dexKit, "com.x.models.MinimalUser")
-            val profileUser = inspectSerializedModel(dexKit, "com.x.models.ProfileUser")
-            val inlineActionEntry = inspectSerializedModel(dexKit, "com.x.models.InlineActionEntry")
-            val mediaImage = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentImage")
-            val mediaGif = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentGif")
-            val mediaVideo = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentVideo")
-            val noteWrapper = inspectSerializedModel(dexKit, "com.x.models.notes.NotePost")
-            val notePost = inspectSerializedModel(dexKit, "com.x.models.notes.NotePostResult.NotePost")
-            val entityList = inspectSerializedModel(dexKit, "com.x.models.text.PostEntityList")
-            val urlEntity = inspectSerializedModel(dexKit, "com.x.models.text.UrlEntity")
-            val displayTextRange = inspectSerializedModel(dexKit, "com.x.models.text.DisplayTextRange")
+            val contextualPost = SerializedModelLocator.inspect(dexKit, "com.x.models.ContextualPost")
+            val rePostedPost = SerializedModelLocator.inspect(dexKit, "com.x.models.RePostedPost")
+            val canonicalPost = SerializedModelLocator.inspect(dexKit, "com.x.models.CanonicalPost")
+            val minimalUser = SerializedModelLocator.inspect(dexKit, "com.x.models.MinimalUser")
+            val profileUser = SerializedModelLocator.inspect(dexKit, "com.x.models.ProfileUser")
+            val inlineActionEntry = SerializedModelLocator.inspect(dexKit, "com.x.models.InlineActionEntry")
+            val mediaImage = SerializedModelLocator.inspect(dexKit, "com.x.models.MediaContent.MediaContentImage")
+            val mediaGif = SerializedModelLocator.inspect(dexKit, "com.x.models.MediaContent.MediaContentGif")
+            val mediaVideo = SerializedModelLocator.inspect(dexKit, "com.x.models.MediaContent.MediaContentVideo")
+            val noteWrapper = SerializedModelLocator.inspect(dexKit, "com.x.models.notes.NotePost")
+            val notePost = SerializedModelLocator.inspect(dexKit, "com.x.models.notes.NotePostResult.NotePost")
+            val entityList = SerializedModelLocator.inspect(dexKit, "com.x.models.text.PostEntityList")
+            val urlEntity = SerializedModelLocator.inspect(dexKit, "com.x.models.text.UrlEntity")
+            val displayTextRange = SerializedModelLocator.inspect(dexKit, "com.x.models.text.DisplayTextRange")
 
             val componentPostField = shareSheetComponent.fields
                 .filter { !Modifier.isStatic(it.modifiers) && it.typeName == contextualPost.clazz.name }
@@ -385,7 +386,7 @@ internal class ShareSheetTargets private constructor(
             shareSheetComponent: ClassData,
             postIdClass: ClassData,
         ): Map<String, String>? = runCatching {
-            val translatedPost = inspectSerializedModel(dexKit, "com.x.groktranslate.TranslatedPost")
+            val translatedPost = SerializedModelLocator.inspect(dexKit, "com.x.groktranslate.TranslatedPost")
             val translationLoaderImpl = dexKit.findMethod {
                 matcher {
                     usingEqStrings("ShareCardTranslations")
@@ -742,87 +743,6 @@ internal class ShareSheetTargets private constructor(
             return writtenEnumFields[constantIndex]
         }
     }
-}
-
-/**
- * 解析 kotlinx.serialization 生成的 `$serializer`，按 `<clinit>` 注册的未混淆属性名顺序映射至混淆后的模型字段。
- */
-private class SerializedModelInspection(
-    val serialName: String,
-    val clazz: ClassData,
-    private val fieldsByPropertyName: Map<String, FieldData>,
-) {
-    fun field(propertyName: String): FieldData = checkNotNull(fieldsByPropertyName[propertyName]) {
-        "Serialized property '$propertyName' not found on $serialName (${clazz.name}); available=${fieldsByPropertyName.keys}"
-    }
-}
-
-private fun inspectSerializedModel(dexKit: DexKitBridge, serialName: String): SerializedModelInspection {
-    val initMethod = dexKit.findMethod {
-        matcher {
-            anyOf {
-                add { name("<clinit>") }
-                add { name("<init>") }
-            }
-            usingEqStrings(serialName)
-        }
-    }.requireSingle("$serialName serializer init")
-    val serializer = checkNotNull(initMethod.declaredClass) { "$serialName serializer class missing" }
-
-    val deserialize = serializer.methods.filter {
-        it.name == "deserialize" && it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-    }.requireSingle("$serialName deserialize")
-
-    val serialize = serializer.methods.filter {
-        it.name == "serialize" &&
-            it.paramTypeNames == listOf("kotlinx.serialization.encoding.Encoder", "java.lang.Object")
-    }.requireSingle("$serialName serialize")
-
-    val encodedOwners = buildSet {
-        serialize.usingFields
-            .filter { it.usingType == FieldUsingType.Read && !Modifier.isStatic(it.field.modifiers) }
-            .mapTo(this) { it.field.declaredClassName }
-        serialize.invokes
-            .filter { Modifier.isStatic(it.modifiers) && it.paramCount >= 2 }
-            .mapNotNullTo(this) { it.paramTypeNames.firstOrNull() }
-    }
-
-    val syntheticCtor = deserialize.invokes.filter {
-        it.isConstructor &&
-            (encodedOwners.isEmpty() || it.declaredClassName in encodedOwners) &&
-            it.paramTypeNames.firstOrNull() == "int"
-    }.requireSingle("$serialName synthetic serialization constructor")
-
-    val modelClass = checkNotNull(syntheticCtor.declaredClass) { "$serialName model class missing" }
-
-    val initStrings = initMethod.usingStrings
-    val serialNameIndex = initStrings.indexOf(serialName)
-    check(serialNameIndex >= 0) { "$serialName missing from serializer init strings" }
-    val propertyNames = initStrings.subList(serialNameIndex + 1, initStrings.size)
-
-    val writtenFields = syntheticCtor.usingFields
-        .filter {
-            it.usingType == FieldUsingType.Write &&
-                it.field.declaredClassName == modelClass.name &&
-                !Modifier.isStatic(it.field.modifiers)
-        }
-        .map { it.field }
-        .distinctBy { it.descriptor }
-
-    check(writtenFields.size >= propertyNames.size) {
-        "$serialName (${modelClass.name}) synthetic ctor writes ${writtenFields.size} fields, expected >= ${propertyNames.size}"
-    }
-
-    val fieldMap = buildMap(propertyNames.size) {
-        for (index in propertyNames.indices) {
-            put(propertyNames[index], writtenFields[index])
-        }
-    }
-    return SerializedModelInspection(
-        serialName = serialName,
-        clazz = modelClass,
-        fieldsByPropertyName = fieldMap,
-    )
 }
 
 /** 封装 ContextualPost / CanonicalPost / User / Media / InlineAction 等由 `$serializer` 属性名锚定的宿主模型反射入口。 */

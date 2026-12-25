@@ -1,11 +1,35 @@
 package io.github.mangi.lull.core
 
+import org.luckypray.dexkit.DexAccessFlags
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.FieldUsingType
 import org.luckypray.dexkit.result.MethodData
 import java.lang.reflect.Modifier
+
+internal class SerializedModel(
+    val serialName: String,
+    val clazz: ClassData,
+    val deserializationConstructor: MethodData,
+    val fields: Map<String, FieldData>,
+) {
+    val primaryConstructor: MethodData? by lazy {
+        val expectedParams = fields.values.map { it.typeName }
+        clazz.methods.filter { method ->
+            method.isConstructor &&
+                !DexAccessFlags.isSynthetic(method.accessFlags) &&
+                method.paramTypeNames == expectedParams
+        }.singleOrNull()
+    }
+
+    val preferredConstructor: MethodData
+        get() = primaryConstructor ?: deserializationConstructor
+
+    fun field(propertyName: String): FieldData = checkNotNull(fields[propertyName]) {
+        "Serialized property '$propertyName' not found on $serialName (${clazz.name}); available=${fields.keys}"
+    }
+}
 
 /**
  * 用 `kotlinx.serialization` 的序列化名称及编码、解码双方的成员关系确认混淆后的模型与字段映射。
@@ -63,10 +87,10 @@ internal object SerializedModelLocator {
     }
 
     /**
-     * 解析 `$serializer` 在 `SerialDescriptor` 上按 `0..N-1` 顺序注册的 Kotlin 属性名，
-     * 并与反序列化合成构造器的实例字段写入序列对齐，返回 `属性名 -> FieldData` 有序映射。
+     * 一次性解析 `$serializer` 对应的宿主模型类、反序列化构造器及 `SerialDescriptor` `0..N-1`
+     * 属性名到实例字段的有序映射。
      */
-    fun findSerializedFieldMap(dexKit: DexKitBridge, serialName: String): Map<String, FieldData> {
+    fun inspect(dexKit: DexKitBridge, serialName: String): SerializedModel {
         val serializer = findSerializer(dexKit, serialName)
         val model = resolveModelFromSerializer(dexKit, serializer, serialName)
         val deserializeMethods = collectSerializerDelegates(
@@ -105,12 +129,21 @@ internal object SerializedModelLocator {
             "$serialName descriptor contains duplicate element names: $elementNames"
         }
 
-        return LinkedHashMap<String, FieldData>(fieldCount).apply {
+        val fields = LinkedHashMap<String, FieldData>(fieldCount).apply {
             for (index in 0 until fieldCount) {
                 put(elementNames[index], serializedFields[index])
             }
         }
+        return SerializedModel(
+            serialName = serialName,
+            clazz = model,
+            deserializationConstructor = deserializationCtor,
+            fields = fields,
+        )
     }
+
+    fun findSerializedFieldMap(dexKit: DexKitBridge, serialName: String): Map<String, FieldData> =
+        inspect(dexKit, serialName).fields
 
     private fun resolveModelFromSerializer(
         dexKit: DexKitBridge,
@@ -250,10 +283,12 @@ internal object SerializedModelLocator {
     }
 
     private fun collectWriteSelfHelpers(serializeMethods: List<MethodData>): List<MethodData> {
-        return serializeMethods
-            .flatMap { it.invokes }
-            .filter { invoked ->
-                Modifier.isStatic(invoked.modifiers) &&
+        val discovered = LinkedHashMap<String, MethodData>()
+        val queue = ArrayDeque<MethodData>(serializeMethods)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (invoked in current.invokes) {
+                val isWriteSelf = Modifier.isStatic(invoked.modifiers) &&
                     invoked.paramCount >= 2 &&
                     !isFrameworkOrSerializationType(invoked.paramTypeNames[0]) &&
                     (
@@ -261,8 +296,12 @@ internal object SerializedModelLocator {
                             SERIAL_DESCRIPTOR_TYPE in invoked.paramTypeNames ||
                             invoked.declaredClassName == invoked.paramTypeNames[0]
                         )
+                if (isWriteSelf && discovered.putIfAbsent(invoked.descriptor, invoked) == null) {
+                    queue.add(invoked)
+                }
             }
-            .distinct()
+        }
+        return discovered.values.toList()
     }
 
     private fun collectDecodedCandidates(

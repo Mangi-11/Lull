@@ -1,6 +1,7 @@
 package io.github.mangi.lull.hook.translation
 
 import io.github.mangi.lull.core.HookContext
+import io.github.mangi.lull.core.SerializedModelLocator
 import io.github.mangi.lull.core.requireSingle
 import io.github.mangi.lull.core.resolveCachedTargets
 import org.luckypray.dexkit.DexAccessFlags
@@ -140,17 +141,6 @@ internal class GrokTranslationTargets(
         internal const val REVISION = 3
         private const val COMPOSER_CLASS = "androidx.compose.runtime.Composer"
 
-        private class SerializedSchema(
-            val model: ClassData,
-            val serialConstructor: MethodData,
-            val primaryConstructor: MethodData?,
-            val fieldsByName: Map<String, FieldData>,
-        ) {
-            fun field(name: String): FieldData = checkNotNull(fieldsByName[name]) {
-                "Missing serialized property '$name' on ${model.name}; available=${fieldsByName.keys}"
-            }
-        }
-
         fun resolve(context: HookContext): GrokTranslationTargets = resolveCachedTargets(
             context = context,
             name = CACHE_NAME,
@@ -222,12 +212,12 @@ internal class GrokTranslationTargets(
                 targets["statePreviewTextField"] = previewField.descriptor
             }
 
-            val translatedPost = inspectSerialized(dexKit, "com.x.groktranslate.TranslatedPost")
+            val translatedPost = SerializedModelLocator.inspect(dexKit, "com.x.groktranslate.TranslatedPost")
             val postText = translatedPost.field("text")
             val postEntities = translatedPost.field("entityList")
             val postPoll = translatedPost.field("poll")
-            val postConstructor = translatedPost.primaryConstructor ?: translatedPost.serialConstructor
-            targets["post"] = translatedPost.model.descriptor
+            val postConstructor = translatedPost.preferredConstructor
+            targets["post"] = translatedPost.clazz.descriptor
             targets["postConstructor"] = postConstructor.descriptor
             targets["postText"] = postText.descriptor
             targets["postEntities"] = postEntities.descriptor
@@ -239,7 +229,7 @@ internal class GrokTranslationTargets(
             val streamingCtor = streaming.methods.filter {
                 it.isConstructor && !DexAccessFlags.isSynthetic(it.accessFlags) && it.paramCount == 1
             }.requireSingle("Streaming state constructor")
-            val contentAllowedTypes = setOf("java.lang.Object", translatedPost.model.name)
+            val contentAllowedTypes = setOf("java.lang.Object", translatedPost.clazz.name)
             val completedContent = completed.fields.filter {
                 !Modifier.isStatic(it.modifiers) && it.typeName in contentAllowedTypes
             }.requireSingle("Completed.content field")
@@ -256,22 +246,22 @@ internal class GrokTranslationTargets(
             targets["streamingConstructor"] = streamingCtor.descriptor
             targets["streamingContent"] = streamingContent.descriptor
 
-            val note = inspectSerialized(dexKit, "com.x.models.notes.NotePost")
-            val noteContent = inspectSerialized(dexKit, "com.x.models.notes.NotePostResult.NotePost")
-            val canonicalPost = inspectSerialized(dexKit, "com.x.models.CanonicalPost")
+            val note = SerializedModelLocator.inspect(dexKit, "com.x.models.notes.NotePost")
+            val noteContent = SerializedModelLocator.inspect(dexKit, "com.x.models.notes.NotePostResult.NotePost")
+            val canonicalPost = SerializedModelLocator.inspect(dexKit, "com.x.models.CanonicalPost")
 
             targets["noteResultField"] = note.field("noteTweetResult").descriptor
             targets["noteTextField"] = noteContent.field("text").descriptor
 
-            val canonicalInterfaces = collectTransitiveInterfaces(canonicalPost.model)
+            val canonicalInterfaces = collectTransitiveInterfaces(canonicalPost.clazz)
             val regularTextGetter = resolvePostInterfaceGetter(
-                canonicalPost = canonicalPost.model,
+                canonicalPost = canonicalPost.clazz,
                 interfaces = canonicalInterfaces.values,
                 backingField = canonicalPost.field("text"),
                 description = "Post text interface getter",
             )
             val notePostGetter = resolvePostInterfaceGetter(
-                canonicalPost = canonicalPost.model,
+                canonicalPost = canonicalPost.clazz,
                 interfaces = canonicalInterfaces.values,
                 backingField = canonicalPost.field("notePost"),
                 description = "Post NotePost interface getter",
@@ -285,7 +275,7 @@ internal class GrokTranslationTargets(
             )
             val postTypeCache = hashMapOf<String, Boolean>()
             fun isPostFieldType(typeName: String): Boolean = postTypeCache.getOrPut(typeName) {
-                if (typeName == canonicalPost.model.name) return@getOrPut true
+                if (typeName == canonicalPost.clazz.name) return@getOrPut true
                 val classData = dexKit.getClassData(typeName) ?: return@getOrPut false
                 val supertypes = collectTransitiveInterfaces(classData).keys + typeName
                 requiredPostInterfaces.all { it in supertypes }
@@ -382,67 +372,6 @@ internal class GrokTranslationTargets(
                     method.returnTypeName == backingField.typeName &&
                     method.name in implNames
             }.distinctBy { it.descriptor }.requireSingle(description)
-        }
-
-        private fun inspectSerialized(dexKit: DexKitBridge, serialName: String): SerializedSchema {
-            val serializerInit = dexKit.findMethod {
-                matcher {
-                    addAnyOf { name("<clinit>") }
-                    addAnyOf { name("<init>") }
-                    usingEqStrings(serialName)
-                }
-            }.filter { method ->
-                method.declaredClass?.methods?.any {
-                    it.name == "deserialize" &&
-                        it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-                } == true
-            }.requireSingle("$serialName serializer initializer")
-
-            val serializer = checkNotNull(serializerInit.declaredClass)
-            val propertyNames = serializerInit.usingStrings.dropWhile { it != serialName }.drop(1)
-            check(propertyNames.isNotEmpty()) { "No serialized properties found for $serialName" }
-
-            val deserialize = serializer.methods.filter {
-                it.name == "deserialize" &&
-                    it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
-            }.requireSingle("$serialName deserialize")
-
-            val serialCtor = deserialize.invokes.filter {
-                it.isConstructor &&
-                    it.declaredClassName != "java.lang.Object" &&
-                    !it.declaredClassName.startsWith("kotlinx.serialization.")
-            }.distinctBy { it.descriptor }.requireSingle("$serialName serialization constructor")
-
-            val model = checkNotNull(serialCtor.declaredClass)
-            val bitmaskCount = (propertyNames.size + 31) / 32
-            val ctorParams = serialCtor.paramTypeNames
-            check(
-                ctorParams.size >= bitmaskCount + propertyNames.size &&
-                    ctorParams.take(bitmaskCount).all { it == "int" },
-            ) { "Unexpected serialization constructor for $serialName: ${serialCtor.descriptor}" }
-
-            val orderedFields = serialCtor.usingFields.filter { access ->
-                access.usingType == FieldUsingType.Write &&
-                    access.field.declaredClassName == model.name &&
-                    !Modifier.isStatic(access.field.modifiers)
-            }.map { it.field }.distinctBy { it.descriptor }.take(propertyNames.size)
-            check(orderedFields.size == propertyNames.size) {
-                "Insufficient written fields for $serialName: expected ${propertyNames.size}, got ${orderedFields.size}"
-            }
-
-            val fieldsByName = LinkedHashMap<String, FieldData>(propertyNames.size)
-            for (index in propertyNames.indices) {
-                check(orderedFields[index].typeName == ctorParams[bitmaskCount + index]) {
-                    "Type mismatch at $serialName[$index] (${propertyNames[index]})"
-                }
-                fieldsByName[propertyNames[index]] = orderedFields[index]
-            }
-
-            val expectedTypes = orderedFields.map { it.typeName }
-            val primaryCtor = model.methods.filter {
-                it.isConstructor && !DexAccessFlags.isSynthetic(it.accessFlags) && it.paramTypeNames == expectedTypes
-            }.singleOrNull()
-            return SerializedSchema(model, serialCtor, primaryCtor, fieldsByName)
         }
 
         private fun load(targets: Map<String, String>, loader: ClassLoader): GrokTranslationTargets {
