@@ -1,7 +1,7 @@
 package io.github.mangi.lull.hook.media
 
-import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.core.net.toUri
 import io.github.libxposed.api.XposedInterface
 import io.github.mangi.lull.config.LullHookConfig
 import io.github.mangi.lull.core.HookContext
@@ -35,19 +35,22 @@ object UnlockVideoDownloadHook : TargetHook {
 
     override fun install(context: HookContext): HookInstallResult {
         val scope = HookInstallScope(name, expectedHooks)
-        val targets = VideoDownloadTargets.resolve(context)
 
         scope.install("video isDownloadable gate") {
-            installGate(context.xposed, targets.videoIsDownloadable)
+            val videoGate = VideoDownloadTargets.resolveVideoGate(context)
+            installGate(context.xposed, videoGate)
         }
         scope.install("gif isDownloadable gate") {
-            installGate(context.xposed, targets.gifIsDownloadable)
+            val gifGate = VideoDownloadTargets.resolveGifGate(context)
+            installGate(context.xposed, gifGate)
         }
         scope.install("video download author tracker") {
-            installAuthorTracker(context.xposed, targets)
+            val trackerTarget = VideoDownloadTargets.resolveAuthorTracker(context)
+            installAuthorTracker(context.xposed, trackerTarget)
         }
         scope.install("video download filename renamer") {
-            installFilenameRenamer(context.xposed, targets.fileDownloaderStart)
+            val renamerTarget = VideoDownloadTargets.resolveFilenameRenamer(context)
+            installFilenameRenamer(context.xposed, renamerTarget)
         }
 
         return scope.result()
@@ -66,34 +69,49 @@ object UnlockVideoDownloadHook : TargetHook {
         xposed.logI(TAG, "Registered download gate on ${method.declaringClass.name}.${method.name}")
     }
 
-    private fun installAuthorTracker(xposed: XposedInterface, targets: VideoDownloadTargets) {
-        val trigger = targets.videoDownloadTrigger
-        if (trigger in registered) return
-        xposed.hook(trigger).intercept { chain ->
-            val post = chain.getArg(1)
-            val handle = post?.let { extractHandle(targets.postUrlGetter, it) }
-            val previous = currentDownloadHandle.get()
-            currentDownloadHandle.set(handle)
-            try {
-                chain.proceed()
-            } finally {
-                currentDownloadHandle.set(previous)
+    private fun installAuthorTracker(xposed: XposedInterface, target: AuthorTrackerTarget) {
+        for (trigger in target.triggerMethods) {
+            if (trigger in registered) continue
+            val postParamIndex = trigger.parameterTypes.indexOfFirst { it == target.contextualPostClass }
+            xposed.hook(trigger).intercept { chain ->
+                val args = chain.getArgs()
+                val post = if (postParamIndex in args.indices) {
+                    args[postParamIndex]
+                } else {
+                    args.firstOrNull { target.contextualPostClass.isInstance(it) }
+                }
+                val handle = post?.let { extractHandle(target.postStatusUrlMethod, it) }
+                val previous = currentDownloadHandle.get()
+                currentDownloadHandle.set(handle)
+                try {
+                    chain.proceed()
+                } finally {
+                    currentDownloadHandle.set(previous)
+                }
             }
+            registered.add(trigger)
+            xposed.logI(TAG, "Registered author tracker on ${trigger.declaringClass.name}.${trigger.name}")
         }
-        registered.add(trigger)
-        xposed.logI(TAG, "Registered author tracker on ${trigger.declaringClass.name}.${trigger.name}")
     }
 
-    private fun installFilenameRenamer(xposed: XposedInterface, downloaderStart: Method) {
+    private fun installFilenameRenamer(xposed: XposedInterface, target: FilenameRenamerTarget) {
+        val downloaderStart = target.fileDownloaderStart
         if (downloaderStart in registered) return
         xposed.hook(downloaderStart).intercept { chain ->
             if (!LullHookConfig.state.unlockVideoDownload) return@intercept chain.proceed()
 
             val args = chain.getArgs().toTypedArray()
-            val url = args.getOrNull(0) as? String ?: return@intercept chain.proceed()
-            val mimeType = args.getOrNull(1) as? String
-            val existingFileName = args.getOrNull(3) as? String
-            val isPrivate = args.getOrNull(6) as? Boolean ?: false
+            val url = args.getOrNull(target.urlParamIndex) as? String ?: return@intercept chain.proceed()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                return@intercept chain.proceed()
+            }
+            val mimeType = args.getOrNull(target.mimeTypeParamIndex) as? String
+            val existingFileName = args.getOrNull(target.fileNameParamIndex) as? String
+            val isPrivate = if (target.isPrivateParamIndex >= 0) {
+                args.getOrNull(target.isPrivateParamIndex) as? Boolean ?: false
+            } else {
+                false
+            }
 
             if (!isPrivate && existingFileName.isNullOrBlank() && isVideoDownload(url, mimeType)) {
                 val renamed = buildReadableFileName(
@@ -101,7 +119,7 @@ object UnlockVideoDownloadHook : TargetHook {
                     url = url,
                     mimeType = mimeType,
                 )
-                args[3] = renamed
+                args[target.fileNameParamIndex] = renamed
                 xposed.logD(TAG, "Renamed video download to $renamed")
                 return@intercept chain.proceed(args)
             }
@@ -132,7 +150,7 @@ object UnlockVideoDownloadHook : TargetHook {
     }
 
     private fun resolveExtension(url: String, mimeType: String?): String {
-        val lastSegment = runCatching { Uri.parse(url).lastPathSegment }.getOrNull().orEmpty()
+        val lastSegment = runCatching { url.toUri().lastPathSegment }.getOrNull().orEmpty()
         val fromPath = lastSegment.substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (fromPath in setOf("mp4", "mov", "webm", "m4v", "gif")) return fromPath
         val fromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }

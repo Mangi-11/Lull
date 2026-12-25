@@ -3,7 +3,6 @@ package io.github.mangi.lull.hook.share
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
@@ -20,14 +19,14 @@ internal class ShareSheetIconDrawable(context: Context?) : Drawable() {
 
     private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = if (darkMode) Color.parseColor("#EFF3F4") else Color.parseColor("#0F1419")
+        color = if (darkMode) 0xFFEFF3F4.toInt() else 0xFF0F1419.toInt()
     }
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        color = if (darkMode) Color.parseColor("#0F1419") else Color.parseColor("#FFFFFF")
+        color = if (darkMode) 0xFF0F1419.toInt() else 0xFFFFFFFF.toInt()
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

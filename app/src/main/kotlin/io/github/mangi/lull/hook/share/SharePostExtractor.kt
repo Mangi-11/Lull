@@ -7,20 +7,20 @@ import io.github.mangi.lull.share.SharePostMetrics
 import io.github.mangi.lull.share.SharePostPayload
 import io.github.mangi.lull.share.ShareQuotedPost
 import io.github.mangi.lull.share.ShareVerifiedType
+import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.time.Instant
 
 /** 从宿主 ContextualPost 与内存翻译缓存提取跨进程可序列化的帖子快照。 */
 internal object SharePostExtractor {
     private val STATUS_URL_HANDLE_REGEX = Regex("""https?://(?:x|twitter)\.com/([^/]+)/status/\d+""")
-    private val DISPLAY_RANGE_REGEX = Regex("""startIdx=(\d+),\s*endIdx=(\d+)""")
     private val TRAILING_TCO_REGEX = Regex("""(?:\s*https?://t\.co/[A-Za-z0-9]+)+\s*$""")
 
     fun hasParentPost(targets: ShareSheetTargets, shareSheetComponent: Any): Boolean {
-        val loader = targets.parentPostLoader ?: return false
+        if (targets.parentPostLoader == null) return false
         val contextualPost = runCatching { targets.componentPostField.get(shareSheetComponent) }.getOrNull()
             ?: return false
-        return readRepliedPostId(targets.postModel, loader, contextualPost) != null
+        return readRepliedPostId(targets.postModel, contextualPost) != null
     }
 
     fun extract(targets: ShareSheetTargets, shareSheetComponent: Any): SharePostPayload? {
@@ -66,11 +66,11 @@ internal object SharePostExtractor {
     ): List<ShareParentPost> {
         val loader = targets.parentPostLoader ?: return emptyList()
         val model = targets.postModel
-        val firstParentId = readRepliedPostId(model, loader, contextualPost) ?: return emptyList()
+        val firstParentId = readRepliedPostId(model, contextualPost) ?: return emptyList()
         val ancestorContextualPosts = loader.loadAncestors(
             shareSheetComponent = shareSheetComponent,
             firstRepliedPostId = firstParentId,
-            resolveNextRepliedId = { parent -> readRepliedPostId(model, loader, parent) },
+            resolveNextRepliedId = { parent -> readRepliedPostId(model, parent) },
         )
         return ancestorContextualPosts.mapNotNull { parentContextual ->
             val parentCanonical = resolveCanonicalPost(model, parentContextual) ?: return@mapNotNull null
@@ -92,11 +92,10 @@ internal object SharePostExtractor {
 
     private fun readRepliedPostId(
         model: PostModelReflector,
-        loader: ParentPostLoader,
         contextualPost: Any,
     ): Long? {
         val canonical = resolveCanonicalPost(model, contextualPost) ?: return null
-        return runCatching { loader.repliedPostIdField.get(canonical) as? Long }.getOrNull()
+        return runCatching { model.postRepliedPostIdField.get(canonical) as? Long }.getOrNull()
     }
 
     private fun extractQuotedPost(
@@ -105,12 +104,13 @@ internal object SharePostExtractor {
         translationCache: Any?,
     ): ShareQuotedPost? {
         val model = targets.postModel
-        val quotedContextual = model.quotedPostFieldsOnContextual
-            .asReversed()
-            .firstNotNullOfOrNull { field ->
-                runCatching { field.get(contextualPost) }.getOrNull()
-                    ?.takeIf { model.contextualPostClass.isInstance(it) }
-            } ?: return null
+        val quotedContextual = sequenceOf(
+            model.contextualDisplayQuotedPostField,
+            model.contextualQuotedPostField,
+        ).firstNotNullOfOrNull { field ->
+            runCatching { field.get(contextualPost) }.getOrNull()
+                ?.takeIf { model.contextualPostClass.isInstance(it) }
+        } ?: return null
 
         val quotedCanonical = resolveCanonicalPost(model, quotedContextual) ?: return null
         val author = readAuthor(model, quotedCanonical)
@@ -133,27 +133,19 @@ internal object SharePostExtractor {
     }
 
     private fun resolveCanonicalPost(model: PostModelReflector, contextualPost: Any): Any? {
-        val delegate = runCatching { model.delegatePostFieldOnContextual.get(contextualPost) }.getOrNull()
-        val canonicalType = model.canonicalPostFieldOnContextual.type
-        if (delegate != null) {
-            if (canonicalType.isInstance(delegate)) return delegate
-            // RepostedPost 包装了被转发的 CanonicalPost
-            delegate.javaClass.declaredFields
-                .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == canonicalType }
-                ?.apply { isAccessible = true }
-                ?.let { field ->
-                    runCatching { field.get(delegate) }.getOrNull()?.let { return it }
-                }
+        val reposted = runCatching { model.contextualRePostedPostField.get(contextualPost) }.getOrNull()
+        if (reposted != null) {
+            runCatching { model.rePostedCanonicalPostField.get(reposted) }.getOrNull()
+                ?.takeIf { model.canonicalPostClass.isInstance(it) }
+                ?.let { return it }
         }
-        return runCatching { model.canonicalPostFieldOnContextual.get(contextualPost) }.getOrNull()
+        return runCatching { model.contextualCanonicalPostField.get(contextualPost) }.getOrNull()
+            ?.takeIf { model.canonicalPostClass.isInstance(it) }
     }
 
     private fun readPostId(model: PostModelReflector, canonicalPost: Any): String {
-        val idObj = runCatching { model.postIdGetter.invoke(canonicalPost) }.getOrNull() ?: return ""
-        val longField = idObj.javaClass.declaredFields.firstOrNull {
-            !Modifier.isStatic(it.modifiers) && it.type == Long::class.javaPrimitiveType
-        }?.apply { isAccessible = true }
-        val numeric = longField?.let { runCatching { it.getLong(idObj) }.getOrNull() }
+        val idObj = runCatching { model.postIdField.get(canonicalPost) }.getOrNull() ?: return ""
+        val numeric = runCatching { model.postIdValueField.getLong(idObj) }.getOrNull()
         return numeric?.toString() ?: idObj.toString().filter(Char::isDigit)
     }
 
@@ -166,32 +158,69 @@ internal object SharePostExtractor {
     )
 
     private fun readAuthor(model: PostModelReflector, canonicalPost: Any): AuthorSnapshot {
-        val authorObj = runCatching { model.postAuthorGetter.invoke(canonicalPost) }.getOrNull()
-        val postUrl = runCatching { model.postUrlGetter.invoke(canonicalPost) as? String }.getOrNull()
-        val handleFromUrl = postUrl?.let { STATUS_URL_HANDLE_REGEX.find(it)?.groupValues?.getOrNull(1) }
-            ?.takeUnless { it == "unavailable" }
-
-        if (authorObj == null) {
-            return AuthorSnapshot(
-                name = handleFromUrl.orEmpty(),
-                handle = handleFromUrl.orEmpty(),
-                avatarUrl = null,
-                verifiedType = ShareVerifiedType.NONE,
-                isSquareAvatar = false,
-            )
+        val authorObj = runCatching { model.postAuthorField.get(canonicalPost) }.getOrNull()
+        val handleFromUrl by lazy {
+            val postUrl = runCatching { model.postStatusUrlMethod.invoke(canonicalPost) as? String }.getOrNull()
+            postUrl?.let { STATUS_URL_HANDLE_REGEX.find(it)?.groupValues?.getOrNull(1) }
+                ?.takeUnless { it == "unavailable" }
         }
 
-        val name = runCatching {
-            authorObj.javaClass.getMethod("getName").invoke(authorObj) as? String
-        }.getOrNull().orEmpty()
+        return when {
+            authorObj != null && model.minimalUserClass.isInstance(authorObj) -> readTypedAuthor(
+                authorObj = authorObj,
+                nameField = model.minimalUserNameField,
+                screenNameField = model.minimalUserScreenNameField,
+                avatarField = model.minimalUserAvatarField,
+                verifiedField = model.minimalUserVerifiedField,
+                shapeField = model.minimalUserShapeField,
+                fallbackHandle = { handleFromUrl },
+            )
+            authorObj != null && model.profileUserClass.isInstance(authorObj) -> readTypedAuthor(
+                authorObj = authorObj,
+                nameField = model.profileUserNameField,
+                screenNameField = model.profileUserScreenNameField,
+                avatarField = model.profileUserAvatarField,
+                verifiedField = model.profileUserVerifiedField,
+                shapeField = model.profileUserShapeField,
+                fallbackHandle = { handleFromUrl },
+            )
+            else -> {
+                val handle = handleFromUrl.orEmpty()
+                AuthorSnapshot(
+                    name = handle,
+                    handle = handle,
+                    avatarUrl = null,
+                    verifiedType = ShareVerifiedType.NONE,
+                    isSquareAvatar = false,
+                )
+            }
+        }
+    }
 
-        val handle = handleFromUrl ?: readHandleFromAuthor(authorObj)
-        val avatarUrl = readAvatarUrl(authorObj)
-        val verifiedType = readVerifiedType(authorObj)
-        val isSquare = readIsSquareAvatar(authorObj)
-
+    private fun readTypedAuthor(
+        authorObj: Any,
+        nameField: Field,
+        screenNameField: Field,
+        avatarField: Field,
+        verifiedField: Field,
+        shapeField: Field,
+        fallbackHandle: () -> String?,
+    ): AuthorSnapshot {
+        val rawScreenName = runCatching { screenNameField.get(authorObj) as? String }.getOrNull()
+            ?.removePrefix("@")
+            ?.trim()
+            .orEmpty()
+        val handle = rawScreenName.ifBlank { fallbackHandle().orEmpty() }
+        val name = runCatching { nameField.get(authorObj) as? String }.getOrNull()
+            ?.trim()
+            .orEmpty()
+            .ifBlank { handle }
+        val avatarUrl = runCatching { avatarField.get(authorObj) as? String }.getOrNull()
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val verifiedType = parseVerifiedType(runCatching { verifiedField.get(authorObj) }.getOrNull())
+        val isSquare = enumNameOrToString(runCatching { shapeField.get(authorObj) }.getOrNull()) == "Square"
         return AuthorSnapshot(
-            name = name.ifBlank { handle },
+            name = name,
             handle = handle,
             avatarUrl = avatarUrl,
             verifiedType = verifiedType,
@@ -199,61 +228,15 @@ internal object SharePostExtractor {
         )
     }
 
-    private fun readHandleFromAuthor(authorObj: Any): String {
-        for (method in authorObj.javaClass.methods) {
-            if (Modifier.isStatic(method.modifiers) || method.parameterCount != 0) continue
-            if (method.returnType != String::class.java) continue
-            val value = runCatching { method.invoke(authorObj) as? String }.getOrNull() ?: continue
-            if (value.startsWith("@") && value.length > 1 && !value.contains(' ')) {
-                return value.removePrefix("@")
-            }
-        }
-        return ""
-    }
-
-    private fun readAvatarUrl(authorObj: Any): String? {
-        for (field in authorObj.javaClass.declaredFields) {
-            if (Modifier.isStatic(field.modifiers) || field.type != String::class.java) continue
-            field.isAccessible = true
-            val value = runCatching { field.get(authorObj) as? String }.getOrNull() ?: continue
-            if (value.startsWith("http") &&
-                (value.contains("profile_images") || value.contains("default_profile")) &&
-                !value.contains("profile_banners")
-            ) {
-                return value
-            }
-        }
-        return null
-    }
-
-    private fun readVerifiedType(authorObj: Any): ShareVerifiedType {
-        for (field in authorObj.javaClass.declaredFields) {
-            if (Modifier.isStatic(field.modifiers)) continue
-            field.isAccessible = true
-            val value = runCatching { field.get(authorObj) }.getOrNull() ?: continue
-            val token = enumNameOrToString(value) ?: continue
-            when (token) {
-                "User" -> return ShareVerifiedType.BLUE
-                "Business" -> return ShareVerifiedType.GOLD
-                "Government" -> return ShareVerifiedType.GREY
-                "NotVerified" -> return ShareVerifiedType.NONE
-            }
-        }
-        return ShareVerifiedType.NONE
-    }
-
-    private fun readIsSquareAvatar(authorObj: Any): Boolean {
-        for (field in authorObj.javaClass.declaredFields) {
-            if (Modifier.isStatic(field.modifiers)) continue
-            field.isAccessible = true
-            val value = runCatching { field.get(authorObj) }.getOrNull() ?: continue
-            if (enumNameOrToString(value) == "Square") return true
-        }
-        return false
+    private fun parseVerifiedType(verifiedObj: Any?): ShareVerifiedType = when (enumNameOrToString(verifiedObj)) {
+        "User" -> ShareVerifiedType.BLUE
+        "Business" -> ShareVerifiedType.GOLD
+        "Government" -> ShareVerifiedType.GREY
+        else -> ShareVerifiedType.NONE
     }
 
     private fun readFormattedText(model: PostModelReflector, canonicalPost: Any): String {
-        val regularRaw = runCatching { model.postTextGetter.invoke(canonicalPost) as? String }.getOrNull().orEmpty()
+        val regularRaw = runCatching { model.postTextField.get(canonicalPost) as? String }.getOrNull().orEmpty()
         val noteWrapper = runCatching { model.postNoteField.get(canonicalPost) }.getOrNull()
         val noteResult = noteWrapper?.let { runCatching { model.noteResultField.get(it) }.getOrNull() }
         val noteText = if (noteResult != null && model.notePostClass.isInstance(noteResult)) {
@@ -266,7 +249,11 @@ internal object SharePostExtractor {
         var text = if (isNotePost) {
             noteText!!
         } else {
-            applyDisplayTextRange(regularRaw, runCatching { model.postDisplayRangeField.get(canonicalPost) }.getOrNull())
+            applyDisplayTextRange(
+                model = model,
+                raw = regularRaw,
+                displayRangeObj = runCatching { model.postDisplayRangeField.get(canonicalPost) }.getOrNull(),
+            )
         }
 
         val entityList = runCatching { model.postEntityListField.get(canonicalPost) }.getOrNull()
@@ -277,11 +264,14 @@ internal object SharePostExtractor {
         return decodeHtmlEntities(text).trim()
     }
 
-    private fun applyDisplayTextRange(raw: String, displayRangeObj: Any?): String {
+    private fun applyDisplayTextRange(
+        model: PostModelReflector,
+        raw: String,
+        displayRangeObj: Any?,
+    ): String {
         if (raw.isEmpty() || displayRangeObj == null) return raw
-        val match = DISPLAY_RANGE_REGEX.find(displayRangeObj.toString()) ?: return raw
-        val start = match.groupValues[1].toIntOrNull() ?: return raw
-        val end = match.groupValues[2].toIntOrNull() ?: return raw
+        val start = runCatching { model.displayRangeStartField.getInt(displayRangeObj) }.getOrNull() ?: return raw
+        val end = runCatching { model.displayRangeEndField.getInt(displayRangeObj) }.getOrNull() ?: return raw
         // DisplayTextRange 按 Unicode 码点计数（与 X 宿主一致），emoji 等增补字符占 2 个 UTF-16 char。
         val codePointCount = raw.codePointCount(0, raw.length)
         if (start < 0 || end <= start || start >= codePointCount) return raw
@@ -291,31 +281,18 @@ internal object SharePostExtractor {
     }
 
     private fun replaceShortUrls(model: PostModelReflector, text: String, entityList: Any): String {
+        val urls = runCatching { model.entityListUrlsField.get(entityList) as? List<*> }.getOrNull() ?: return text
+        if (urls.isEmpty()) return text
         var result = text
-        for (listField in model.entityListUrlListFields) {
-            val list = runCatching { listField.get(entityList) as? List<*> }.getOrNull() ?: continue
-            if (list.isEmpty()) continue
-            val first = list.firstOrNull() ?: continue
-            if (!model.urlEntityClass.isInstance(first)) continue
-
-            val stringFields = model.urlEntityClass.declaredFields
-                .filter { !Modifier.isStatic(it.modifiers) && it.type == String::class.java }
-                .onEach { it.isAccessible = true }
-
-            for (entity in list) {
-                if (entity == null) continue
-                val values = stringFields.mapNotNull { runCatching { it.get(entity) as? String }.getOrNull() }
-                val shortUrl = values.firstOrNull {
-                    it.startsWith("https://t.co/") || it.startsWith("http://t.co/")
-                } ?: continue
-                val displayUrl = values.firstOrNull {
-                    !it.startsWith("http://") && !it.startsWith("https://") && it.isNotBlank()
-                } ?: continue
-                if (shortUrl in result) {
-                    result = result.replace(shortUrl, displayUrl)
-                }
+        for (entity in urls) {
+            if (entity == null || !model.urlEntityClass.isInstance(entity)) continue
+            val shortUrl = runCatching { model.urlEntityUrlField.get(entity) as? String }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val displayUrl = runCatching { model.urlEntityDisplayUrlField.get(entity) as? String }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: continue
+            if (shortUrl in result) {
+                result = result.replace(shortUrl, displayUrl)
             }
-            break
         }
         return result
     }
@@ -329,14 +306,19 @@ internal object SharePostExtractor {
         val lookup = targets.translationCacheLookupMethod ?: return null
         val textField = targets.translatedPostTextField ?: return null
         val model = targets.postModel
-        val postIdObj = runCatching { model.postIdGetter.invoke(canonicalPost) }.getOrNull()
-            ?: return null
+        val postIdObj = runCatching { model.postIdField.get(canonicalPost) }.getOrNull() ?: return null
         val translated = runCatching { lookup.invoke(translationCache, postIdObj) }.getOrNull() ?: return null
         var text = runCatching { textField.get(translated) as? String }.getOrNull()?.trim()
             ?.takeIf { it.isNotEmpty() } ?: return null
-        val entityList = runCatching { model.postEntityListField.get(canonicalPost) }.getOrNull()
-        if (entityList != null) {
-            text = replaceShortUrls(model, text, entityList)
+        val translatedEntityList = targets.translatedPostEntityListField?.let {
+            runCatching { it.get(translated) }.getOrNull()
+        }
+        if (translatedEntityList != null) {
+            text = replaceShortUrls(model, text, translatedEntityList)
+        }
+        val postEntityList = runCatching { model.postEntityListField.get(canonicalPost) }.getOrNull()
+        if (postEntityList != null) {
+            text = replaceShortUrls(model, text, postEntityList)
         }
         return decodeHtmlEntities(TRAILING_TCO_REGEX.replace(text, "")).trim()
             .takeIf { it.isNotEmpty() }
@@ -350,62 +332,62 @@ internal object SharePostExtractor {
     }
 
     private fun readTimestampMillis(model: PostModelReflector, canonicalPost: Any): Long? {
-        val field = model.postTimestampField ?: return null
-        val instantObj = runCatching { field.get(canonicalPost) }.getOrNull() ?: return null
+        val instantObj = runCatching { model.postTimestampField.get(canonicalPost) }.getOrNull() ?: return null
         return runCatching { Instant.parse(instantObj.toString()).toEpochMilli() }.getOrNull()
     }
 
     private fun readMedia(model: PostModelReflector, canonicalPost: Any): List<ShareMediaItem> {
-        for (field in model.postListFields) {
-            val iterable = runCatching { field.get(canonicalPost) as? Iterable<*> }.getOrNull() ?: continue
-            val items = iterable.filterNotNull()
-            if (items.isEmpty() || !model.mediaBaseClass.isInstance(items.first())) continue
-
-            return items.mapNotNull { mediaObj ->
-                val aspectRatio = readAspectRatio(model, mediaObj)
-                when {
-                    model.mediaImageClass.isInstance(mediaObj) -> {
-                        val url = firstHttpStringField(mediaObj) ?: return@mapNotNull null
-                        ShareMediaItem(url = url, aspectRatio = aspectRatio)
-                    }
-                    model.mediaGifClass.isInstance(mediaObj) -> {
-                        val url = firstHttpStringField(mediaObj) ?: return@mapNotNull null
-                        ShareMediaItem(url = url, aspectRatio = aspectRatio, isGif = true)
-                    }
-                    model.mediaVideoClass.isInstance(mediaObj) -> {
-                        val previewImg = model.videoPreviewImageField?.let {
-                            runCatching { it.get(mediaObj) }.getOrNull()
-                        }
-                        val url = previewImg?.let(::firstHttpStringField)
-                            ?: firstHttpStringField(mediaObj)
-                            ?: return@mapNotNull null
-                        val duration = model.videoDurationField?.let {
-                            runCatching { it.getLong(mediaObj) }.getOrNull()
-                        }?.takeIf { it > 0L }
-                        ShareMediaItem(
-                            url = url,
-                            aspectRatio = aspectRatio,
-                            isVideo = true,
-                            durationMillis = duration,
-                        )
-                    }
-                    else -> {
-                        val url = firstHttpStringField(mediaObj) ?: return@mapNotNull null
-                        ShareMediaItem(url = url, aspectRatio = aspectRatio)
-                    }
+        val iterable = runCatching { model.postMediaField.get(canonicalPost) as? Iterable<*> }.getOrNull()
+            ?: return emptyList()
+        return iterable.filterNotNull().mapNotNull { mediaObj ->
+            if (!model.mediaBaseClass.isInstance(mediaObj)) return@mapNotNull null
+            when {
+                model.mediaImageClass.isInstance(mediaObj) -> {
+                    val url = readHttpUrl(model.mediaImageUrlField, mediaObj)
+                        ?: firstHttpStringField(mediaObj)
+                        ?: return@mapNotNull null
+                    val aspect = readAspectRatio(model, model.mediaImageAspectField, mediaObj)
+                    ShareMediaItem(url = url, aspectRatio = aspect)
+                }
+                model.mediaGifClass.isInstance(mediaObj) -> {
+                    val url = readHttpUrl(model.mediaGifPreviewUrlField, mediaObj)
+                        ?: firstHttpStringField(mediaObj)
+                        ?: return@mapNotNull null
+                    val aspect = readAspectRatio(model, model.mediaGifAspectField, mediaObj)
+                    ShareMediaItem(url = url, aspectRatio = aspect, isGif = true)
+                }
+                model.mediaVideoClass.isInstance(mediaObj) -> {
+                    val previewImage = runCatching { model.mediaVideoPreviewImageField.get(mediaObj) }.getOrNull()
+                    val url = previewImage?.takeIf { model.mediaImageClass.isInstance(it) }
+                        ?.let { readHttpUrl(model.mediaImageUrlField, it) }
+                        ?: readHttpUrl(model.mediaVideoPreviewUrlField, mediaObj)
+                        ?: firstHttpStringField(mediaObj)
+                        ?: return@mapNotNull null
+                    val aspect = readAspectRatio(model, model.mediaVideoAspectField, mediaObj)
+                    val duration = runCatching { model.mediaVideoDurationField.getLong(mediaObj) }.getOrNull()
+                        ?.takeIf { it > 0L }
+                    ShareMediaItem(
+                        url = url,
+                        aspectRatio = aspect,
+                        isVideo = true,
+                        durationMillis = duration,
+                    )
+                }
+                else -> {
+                    val url = firstHttpStringField(mediaObj) ?: return@mapNotNull null
+                    ShareMediaItem(url = url, aspectRatio = 1.5f)
                 }
             }
         }
-        return emptyList()
     }
 
-    private fun readAspectRatio(model: PostModelReflector, mediaObj: Any): Float {
-        val ratioObj = model.mediaAspectRatioGetter?.let {
-            runCatching { it.invoke(mediaObj) }.getOrNull()
-        } ?: return 1.5f
-        val value = model.aspectRatioFloatGetter?.let {
-            runCatching { it.invoke(ratioObj) as? Float }.getOrNull()
-        } ?: return 1.5f
+    private fun readHttpUrl(field: Field, target: Any): String? =
+        runCatching { field.get(target) as? String }.getOrNull()
+            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+
+    private fun readAspectRatio(model: PostModelReflector, aspectField: Field, mediaObj: Any): Float {
+        val ratioObj = runCatching { aspectField.get(mediaObj) }.getOrNull() ?: return 1.5f
+        val value = runCatching { model.aspectRatioFloatMethod.invoke(ratioObj) as? Float }.getOrNull() ?: return 1.5f
         return if (value.isFinite() && value > 0.1f) value.coerceIn(0.4f, 4.0f) else 1.5f
     }
 
@@ -426,15 +408,12 @@ internal object SharePostExtractor {
         var views: Long? = null
         var bookmarks: Long? = null
 
-        for (field in model.postListFields) {
-            val iterable = runCatching { field.get(canonicalPost) as? Iterable<*> }.getOrNull() ?: continue
-            val items = iterable.filterNotNull()
-            if (items.isEmpty() || !model.inlineActionEntryClass.isInstance(items.first())) continue
-
-            for (entry in items) {
+        val entries = runCatching { model.postInlineActionsField.get(canonicalPost) as? Iterable<*> }.getOrNull()
+        if (entries != null) {
+            for (entry in entries) {
+                if (entry == null || !model.inlineActionEntryClass.isInstance(entry)) continue
                 val typeObj = runCatching { model.inlineActionTypeField.get(entry) }.getOrNull() ?: continue
-                val count = runCatching { model.inlineActionCountField.get(entry) as? Long }.getOrNull()
-                    ?: continue
+                val count = runCatching { model.inlineActionCountField.get(entry) as? Long }.getOrNull() ?: continue
                 when (enumNameOrToString(typeObj)) {
                     "Reply" -> replies = count
                     "Retweet", "UndoRetweet" -> reposts = maxOf(reposts ?: 0L, count)
@@ -443,7 +422,6 @@ internal object SharePostExtractor {
                     "AddToBookmarks", "RemoveFromBookmarks" -> bookmarks = maxOf(bookmarks ?: 0L, count)
                 }
             }
-            break
         }
         return SharePostMetrics(
             replies = replies,
@@ -454,7 +432,8 @@ internal object SharePostExtractor {
         )
     }
 
-    private fun enumNameOrToString(value: Any): String? {
+    private fun enumNameOrToString(value: Any?): String? {
+        if (value == null) return null
         if (value is Enum<*>) return value.name
         val nameMethod = runCatching { value.javaClass.getMethod("name") }.getOrNull()
         if (nameMethod != null && nameMethod.returnType == String::class.java) {

@@ -2,13 +2,17 @@ package io.github.mangi.lull.hook.share
 
 import android.graphics.drawable.Drawable
 import io.github.mangi.lull.core.HookContext
-import io.github.mangi.lull.core.SerializedModelLocator
-import io.github.mangi.lull.core.fieldOfType
-import io.github.mangi.lull.core.fieldsOfType
+import io.github.mangi.lull.core.logW
 import io.github.mangi.lull.core.requireSingle
 import io.github.mangi.lull.core.resolveCachedTargets
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.enums.UsingType
+import org.luckypray.dexkit.result.ClassData
+import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.FieldUsingType
+import org.luckypray.dexkit.wrap.DexClass
+import org.luckypray.dexkit.wrap.DexField
+import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -16,7 +20,9 @@ import java.lang.reflect.Modifier
 
 internal class ShareSheetTargets private constructor(
     val shareSheetRootMethod: Method,
+    val rootComponentParamIndex: Int,
     val shareSheetBarMethod: Method,
+    val appsListParamIndex: Int,
     val screenshotParamIndex: Int,
     val composerParamIndex: Int,
     val shareSheetOnEventMethod: Method,
@@ -30,6 +36,7 @@ internal class ShareSheetTargets private constructor(
     val translationCacheField: Field?,
     val translationCacheLookupMethod: Method?,
     val translatedPostTextField: Field?,
+    val translatedPostEntityListField: Field?,
     val parentPostLoader: ParentPostLoader?,
     val postModel: PostModelReflector,
 ) {
@@ -38,43 +45,98 @@ internal class ShareSheetTargets private constructor(
         activityName: String,
         label: String,
         icon: Drawable,
-    ): Any = externalAppInfoConstructor.newInstance(
-        packageName,
-        activityName,
-        label,
-        icon,
-        shareMethodTextConstant,
-    )
+    ): Any {
+        val paramTypes = externalAppInfoConstructor.parameterTypes
+        val args = Array<Any?>(paramTypes.size) { index ->
+            when (index) {
+                0 -> packageName
+                1 -> activityName
+                2 -> label
+                3 -> icon
+                4 -> shareMethodTextConstant
+                else -> defaultValueForType(paramTypes[index])
+            }
+        }
+        return externalAppInfoConstructor.newInstance(*args)
+    }
+
+    private fun defaultValueForType(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        Byte::class.javaPrimitiveType -> 0.toByte()
+        Short::class.javaPrimitiveType -> 0.toShort()
+        Char::class.javaPrimitiveType -> '\u0000'
+        else -> null
+    }
 
     companion object {
+        private const val TAG = "Lull/SharePostImage"
         private const val CACHE_NAME = "share-sheet"
-        private const val CACHE_REVISION = 2
+        private const val CACHE_REVISION = 3
         private const val COMPOSER_CLASS = "androidx.compose.runtime.Composer"
+        private val LIST_PARAM_TYPES = setOf(
+            "java.util.ArrayList",
+            "java.util.List",
+            "kotlinx.collections.immutable.ImmutableList",
+        )
 
         fun resolve(context: HookContext): ShareSheetTargets = resolveCachedTargets(
             context = context,
             name = CACHE_NAME,
             revision = CACHE_REVISION,
             discover = ::discover,
-            load = ::load,
+            load = { targets, classLoader -> load(targets, classLoader, context) },
         )
 
-        private fun discover(dexKit: DexKitBridge): Map<String, String> {
+        internal fun discover(dexKit: DexKitBridge): Map<String, String> {
             val externalAppInfo = dexKit.findMethod {
                 matcher {
                     name("toString")
                     usingStrings("ExternalAppInfo(packageName=")
                 }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("ExternalAppInfo class")
+            }.mapNotNull { it.declaredClass }
+                .distinct()
+                .filter { candidate ->
+                    candidate.methods.any { method ->
+                        method.isConstructor && hasExternalAppInfoPrefix(method.paramTypeNames)
+                    }
+                }
+                .requireSingle("ExternalAppInfo class")
+
+            val externalAppInfoCtor = externalAppInfo.methods
+                .filter { method ->
+                    method.isConstructor &&
+                        hasExternalAppInfoPrefix(method.paramTypeNames) &&
+                        method.paramTypeNames.lastOrNull() != "kotlin.jvm.internal.DefaultConstructorMarker"
+                }
+                .minByOrNull { it.paramCount }
+                ?: error("ExternalAppInfo constructor not found on ${externalAppInfo.name}")
+
+            val shareMethodClass = checkNotNull(dexKit.getClassData(externalAppInfoCtor.paramTypeNames[4])) {
+                "ShareMethod enum class not found: ${externalAppInfoCtor.paramTypeNames[4]}"
+            }
+            val shareMethodTextField = resolveEnumConstantField(shareMethodClass, "Text")
 
             val externalAppClicked = dexKit.findMethod {
                 matcher {
                     name("toString")
                     usingStrings("ShareToExternalAppClicked(url=")
                 }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("ShareToExternalAppClicked class")
+            }.mapNotNull { it.declaredClass }
+                .distinct()
+                .filter { candidate ->
+                    candidate.fields.any { !Modifier.isStatic(it.modifiers) && it.typeName == externalAppInfo.name }
+                }
+                .requireSingle("ShareToExternalAppClicked class")
 
-            val shareSheetEventBaseName = checkNotNull(externalAppClicked.superClass?.name) {
+            val externalAppClickedAppField = externalAppClicked.fields
+                .filter { !Modifier.isStatic(it.modifiers) && it.typeName == externalAppInfo.name }
+                .requireSingle("ShareToExternalAppClicked.app field")
+
+            val shareSheetEventBase = checkNotNull(externalAppClicked.superClass) {
                 "ShareToExternalAppClicked has no superclass"
             }
 
@@ -85,18 +147,34 @@ internal class ShareSheetTargets private constructor(
                 }
             }.mapNotNull { it.declaredClass }
                 .distinct()
-                .filter { it.superClass?.name == shareSheetEventBaseName }
+                .filter { it.superClass?.name == shareSheetEventBase.name }
                 .requireSingle("ShareSheet BackButtonClicked class")
 
-            val screenshotReady = dexKit.findMethod {
+            val backButtonEventField = backButtonEvent.fields
+                .filter { Modifier.isStatic(it.modifiers) && it.typeName == backButtonEvent.name }
+                .requireSingle("BackButtonClicked singleton field")
+
+            val recipientListMethod = dexKit.findMethod {
+                matcher {
+                    usingEqStrings("share_sheet_recipient_list")
+                }
+            }.requireSingle("XShareSheet recipient list composable")
+            val recipientListParamTypes = recipientListMethod.paramTypeNames.toSet()
+
+            val screenshotInterface = dexKit.findMethod {
                 matcher {
                     name("toString")
                     usingStrings("Ready(onClick=")
                 }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("ShareSheet screenshot Ready class")
-
-            val screenshotInterfaceName = screenshotReady.interfaces
-                .map { it.name }
+            }.mapNotNull { it.declaredClass }
+                .distinct()
+                .filter { candidate ->
+                    candidate.fields.any {
+                        !Modifier.isStatic(it.modifiers) && it.typeName == "kotlin.jvm.functions.Function0"
+                    }
+                }
+                .flatMap { candidate -> candidate.interfaces.filter { it.name in recipientListParamTypes } }
+                .distinct()
                 .requireSingle("ShareSheet screenshot state interface")
 
             val shareSheetComponent = dexKit.findMethod {
@@ -105,324 +183,501 @@ internal class ShareSheetTargets private constructor(
                 }
             }.mapNotNull { it.declaredClass }.distinct().requireSingle("XShareSheetComponent class")
 
-            val shareSheetUi = dexKit.findMethod {
-                matcher {
-                    usingEqStrings("share_sheet_recipient_list")
-                }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("XShareSheet UI class")
-
-            val shareSheetRoot = shareSheetUi.methods.filter { method ->
-                Modifier.isStatic(method.modifiers) &&
+            val shareSheetOnEvent = shareSheetComponent.methods.filter { method ->
+                !Modifier.isStatic(method.modifiers) &&
                     method.returnTypeName == "void" &&
-                    method.paramTypeNames.firstOrNull() == shareSheetComponent.name &&
+                    method.paramTypeNames == listOf(shareSheetEventBase.name)
+            }.requireSingle("XShareSheetComponent onEvent method")
+
+            val rootCandidates = dexKit.findMethod {
+                matcher {
+                    modifiers(Modifier.STATIC)
+                    returnType("void")
+                    paramCount(min = 2)
+                    addUsingField {
+                        declaredClass(shareSheetComponent.name)
+                        usingType = UsingType.Read
+                    }
+                }
+            }.filter { method ->
+                shareSheetComponent.name in method.paramTypeNames &&
                     COMPOSER_CLASS in method.paramTypeNames
+            }
+            val shareSheetRoot = rootCandidates.filter { candidate ->
+                rootCandidates.none { other ->
+                    other.descriptor != candidate.descriptor &&
+                        candidate.invokes.any { it.descriptor == other.descriptor }
+                }
             }.requireSingle("XShareSheet root composable")
 
-            val shareSheetBar = shareSheetUi.methods.filter { method ->
-                Modifier.isStatic(method.modifiers) &&
-                    method.returnTypeName == "void" &&
-                    method.paramTypeNames.firstOrNull() == "java.util.ArrayList" &&
-                    screenshotInterfaceName in method.paramTypeNames &&
-                    COMPOSER_CLASS in method.paramTypeNames
-            }.requireSingle("XShareSheet external apps bar composable")
-
-            val contextualPost = SerializedModelLocator.find(dexKit, "com.x.models.ContextualPost")
-            val canonicalPost = SerializedModelLocator.find(dexKit, "com.x.models.CanonicalPost")
-            val inlineActionEntry = SerializedModelLocator.find(dexKit, "com.x.models.InlineActionEntry")
-            val mediaImage = SerializedModelLocator.find(dexKit, "com.x.models.MediaContent.MediaContentImage")
-            val mediaGif = SerializedModelLocator.find(dexKit, "com.x.models.MediaContent.MediaContentGif")
-            val mediaVideo = SerializedModelLocator.find(dexKit, "com.x.models.MediaContent.MediaContentVideo")
-            val notePost = SerializedModelLocator.find(dexKit, "com.x.models.notes.NotePostResult.NotePost")
-            val entityList = SerializedModelLocator.find(dexKit, "com.x.models.text.PostEntityList")
-            val urlEntity = SerializedModelLocator.find(dexKit, "com.x.models.text.UrlEntity")
-
-            val displayTextRange = dexKit.findMethod {
+            val barCandidates = dexKit.findMethod {
                 matcher {
-                    name("toString")
-                    usingStrings("DisplayTextRange(startIdx=")
+                    modifiers(Modifier.STATIC)
+                    returnType("void")
+                    paramCount(min = 3)
                 }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("DisplayTextRange class")
+            }.filter { method ->
+                screenshotInterface.name in method.paramTypeNames &&
+                    COMPOSER_CLASS in method.paramTypeNames &&
+                    method.paramTypeNames.any { paramType ->
+                        paramType in LIST_PARAM_TYPES ||
+                            dexKit.getClassData(paramType)?.interfaces?.any { it.name == "java.util.List" } == true
+                    }
+            }
+            val shareSheetBar = barCandidates.filter { candidate ->
+                barCandidates.none { caller ->
+                    caller.descriptor != candidate.descriptor &&
+                        caller.invokes.any { it.descriptor == candidate.descriptor }
+                }
+            }.let { roots ->
+                roots.singleOrNull() ?: roots.filter { candidate ->
+                    candidate.paramTypeNames.firstOrNull() in LIST_PARAM_TYPES
+                }.requireSingle("XShareSheet external apps bar composable")
+            }
 
-            val noteWrapper = dexKit.findMethod {
+            val contextualPost = inspectSerializedModel(dexKit, "com.x.models.ContextualPost")
+            val rePostedPost = inspectSerializedModel(dexKit, "com.x.models.RePostedPost")
+            val canonicalPost = inspectSerializedModel(dexKit, "com.x.models.CanonicalPost")
+            val minimalUser = inspectSerializedModel(dexKit, "com.x.models.MinimalUser")
+            val profileUser = inspectSerializedModel(dexKit, "com.x.models.ProfileUser")
+            val inlineActionEntry = inspectSerializedModel(dexKit, "com.x.models.InlineActionEntry")
+            val mediaImage = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentImage")
+            val mediaGif = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentGif")
+            val mediaVideo = inspectSerializedModel(dexKit, "com.x.models.MediaContent.MediaContentVideo")
+            val noteWrapper = inspectSerializedModel(dexKit, "com.x.models.notes.NotePost")
+            val notePost = inspectSerializedModel(dexKit, "com.x.models.notes.NotePostResult.NotePost")
+            val entityList = inspectSerializedModel(dexKit, "com.x.models.text.PostEntityList")
+            val urlEntity = inspectSerializedModel(dexKit, "com.x.models.text.UrlEntity")
+            val displayTextRange = inspectSerializedModel(dexKit, "com.x.models.text.DisplayTextRange")
+
+            val componentPostField = shareSheetComponent.fields
+                .filter { !Modifier.isStatic(it.modifiers) && it.typeName == contextualPost.clazz.name }
+                .requireSingle("XShareSheetComponent post field")
+
+            val postIdField = canonicalPost.field("id")
+            val postIdClass = checkNotNull(dexKit.getClassData(postIdField.typeName)) {
+                "PostId class not found: ${postIdField.typeName}"
+            }
+            val postIdValueField = postIdClass.fields
+                .filter { !Modifier.isStatic(it.modifiers) && it.typeName == "long" }
+                .requireSingle("PostId numeric long field")
+
+            val canonicalInterfaces = canonicalPost.clazz.interfaces.map { it.name }.toSet()
+            val postStatusUrlMethod = dexKit.findMethod {
                 matcher {
-                    name("toString")
-                    usingStrings("NotePost(isExpandable=")
+                    paramCount(0)
+                    returnType("java.lang.String")
+                    usingStrings("https://x.com/unavailable/status/")
                 }
-            }.mapNotNull { it.declaredClass }.distinct().requireSingle("NotePost wrapper class")
+            }.filter { method ->
+                !Modifier.isStatic(method.modifiers) && method.declaredClassName in canonicalInterfaces
+            }.requireSingle("Post interface status URL getter")
 
+            val mediaBase = checkNotNull(mediaImage.clazz.superClass) {
+                "MediaContentImage has no superclass"
+            }
+            val aspectRatioField = mediaVideo.field("aspectRatio")
+            val aspectRatioClass = checkNotNull(dexKit.getClassData(aspectRatioField.typeName)) {
+                "AspectRatio class not found: ${aspectRatioField.typeName}"
+            }
+            val aspectRatioFloatMethod = aspectRatioClass.methods
+                .filter { !Modifier.isStatic(it.modifiers) && it.paramCount == 0 && it.returnTypeName == "float" }
+                .requireSingle("AspectRatio float value getter")
+
+            val repliedPostIdField = canonicalPost.field("repliedPostId")
+
+            return buildMap {
+                put("shareSheetComponent", shareSheetComponent.descriptor)
+                put("shareSheetRoot", shareSheetRoot.descriptor)
+                put("shareSheetBar", shareSheetBar.descriptor)
+                put("screenshotInterface", screenshotInterface.descriptor)
+                put("shareSheetOnEvent", shareSheetOnEvent.descriptor)
+                put("externalAppInfoConstructor", externalAppInfoCtor.descriptor)
+                put("shareMethodTextField", shareMethodTextField.descriptor)
+                put("externalAppClicked", externalAppClicked.descriptor)
+                put("externalAppClickedAppField", externalAppClickedAppField.descriptor)
+                put("backButtonEventField", backButtonEventField.descriptor)
+                put("componentPostField", componentPostField.descriptor)
+
+                put("contextualPost", contextualPost.clazz.descriptor)
+                put("contextualCanonicalPostField", contextualPost.field("canonicalPost").descriptor)
+                put("contextualRePostedPostField", contextualPost.field("rePostedPost").descriptor)
+                put("contextualQuotedPostField", contextualPost.field("quotedPost").descriptor)
+                put("contextualDisplayQuotedPostField", contextualPost.field("displayQuotedPost").descriptor)
+                put("rePostedCanonicalPostField", rePostedPost.field("canonicalPost").descriptor)
+
+                put("canonicalPost", canonicalPost.clazz.descriptor)
+                put("postIdField", postIdField.descriptor)
+                put("postIdValueField", postIdValueField.descriptor)
+                put("postTextField", canonicalPost.field("text").descriptor)
+                put("postTimestampField", canonicalPost.field("timestamp").descriptor)
+                put("postMediaField", canonicalPost.field("media").descriptor)
+                put("postEntityListField", canonicalPost.field("entityList").descriptor)
+                put("postAuthorField", canonicalPost.field("author").descriptor)
+                put("postRepliedPostIdField", repliedPostIdField.descriptor)
+                put("postInlineActionsField", canonicalPost.field("inlineActionEntry").descriptor)
+                put("postDisplayRangeField", canonicalPost.field("displayTextRange").descriptor)
+                put("postNoteField", canonicalPost.field("notePost").descriptor)
+                put("postStatusUrlMethod", postStatusUrlMethod.descriptor)
+
+                put("minimalUser", minimalUser.clazz.descriptor)
+                put("minimalUserNameField", minimalUser.field("name").descriptor)
+                put("minimalUserScreenNameField", minimalUser.field("screenName").descriptor)
+                put("minimalUserAvatarField", minimalUser.field("profileImageUrl").descriptor)
+                put("minimalUserVerifiedField", minimalUser.field("verifiedType").descriptor)
+                put("minimalUserShapeField", minimalUser.field("profileImageShape").descriptor)
+
+                put("profileUser", profileUser.clazz.descriptor)
+                put("profileUserNameField", profileUser.field("name").descriptor)
+                put("profileUserScreenNameField", profileUser.field("screenName").descriptor)
+                put("profileUserAvatarField", profileUser.field("profileImageUrl").descriptor)
+                put("profileUserVerifiedField", profileUser.field("verifiedType").descriptor)
+                put("profileUserShapeField", profileUser.field("profileImageShape").descriptor)
+
+                put("noteResultField", noteWrapper.field("noteTweetResult").descriptor)
+                put("notePost", notePost.clazz.descriptor)
+                put("noteTextField", notePost.field("text").descriptor)
+
+                put("displayRangeStartField", displayTextRange.field("startIdx").descriptor)
+                put("displayRangeEndField", displayTextRange.field("endIdx").descriptor)
+
+                put("entityListUrlsField", entityList.field("urls").descriptor)
+                put("urlEntity", urlEntity.clazz.descriptor)
+                put("urlEntityUrlField", urlEntity.field("url").descriptor)
+                put("urlEntityDisplayUrlField", urlEntity.field("displayUrl").descriptor)
+
+                put("inlineActionEntry", inlineActionEntry.clazz.descriptor)
+                put("inlineActionTypeField", inlineActionEntry.field("actionType").descriptor)
+                put("inlineActionCountField", inlineActionEntry.field("count").descriptor)
+
+                put("mediaBase", mediaBase.descriptor)
+                put("mediaImage", mediaImage.clazz.descriptor)
+                put("mediaImageUrlField", mediaImage.field("imageUrl").descriptor)
+                put("mediaImageAspectField", mediaImage.field("aspectRatio").descriptor)
+                put("mediaGif", mediaGif.clazz.descriptor)
+                put("mediaGifPreviewUrlField", mediaGif.field("previewUrl").descriptor)
+                put("mediaGifAspectField", mediaGif.field("aspectRatio").descriptor)
+                put("mediaVideo", mediaVideo.clazz.descriptor)
+                put("mediaVideoDurationField", mediaVideo.field("durationMillis").descriptor)
+                put("mediaVideoPreviewImageField", mediaVideo.field("previewImage").descriptor)
+                put("mediaVideoPreviewUrlField", mediaVideo.field("previewUrl").descriptor)
+                put("mediaVideoAspectField", mediaVideo.field("aspectRatio").descriptor)
+                put("aspectRatioFloatMethod", aspectRatioFloatMethod.descriptor)
+
+                discoverTranslationCache(
+                    dexKit = dexKit,
+                    shareSheetComponent = shareSheetComponent,
+                    postIdClass = postIdClass,
+                )?.let(::putAll)
+
+                discoverParentPostLoader(
+                    dexKit = dexKit,
+                    shareSheetComponent = shareSheetComponent,
+                    contextualPostClass = contextualPost.clazz,
+                    postIdClass = postIdClass,
+                    repliedPostIdField = repliedPostIdField,
+                )?.let(::putAll)
+            }
+        }
+
+        private fun discoverTranslationCache(
+            dexKit: DexKitBridge,
+            shareSheetComponent: ClassData,
+            postIdClass: ClassData,
+        ): Map<String, String>? = runCatching {
+            val translatedPost = inspectSerializedModel(dexKit, "com.x.groktranslate.TranslatedPost")
             val translationLoaderImpl = dexKit.findMethod {
                 matcher {
                     usingEqStrings("ShareCardTranslations")
                 }
             }.mapNotNull { it.declaredClass }
                 .distinct()
-                .firstOrNull { candidate ->
+                .singleOrNull { candidate ->
                     candidate.interfaces.size == 1 &&
                         candidate.fields.any { it.typeName == "android.content.Context" }
-                }
+                } ?: return@runCatching null
 
-            val translatedPost = dexKit.findMethod {
-                matcher {
-                    name("toString")
-                    usingStrings("TranslatedPost(text=")
-                }
-            }.mapNotNull { it.declaredClass }.distinct().firstOrNull()
+            val loaderInterface = translationLoaderImpl.interfaces.single()
+            val componentLoaderField = shareSheetComponent.fields
+                .singleOrNull { !Modifier.isStatic(it.modifiers) && it.typeName == loaderInterface.name }
+                ?: return@runCatching null
 
-            // 定位回复父帖链加载器（com.x.share.impl.k）及 CanonicalPost.repliedPostId 字段
-            val componentFieldTypeNames = shareSheetComponent.fields
+            val cacheFieldAndMethod = translationLoaderImpl.fields
                 .filter { !Modifier.isStatic(it.modifiers) }
-                .map { it.typeName }
-                .toSet()
+                .firstNotNullOfOrNull { field ->
+                    val lookup = field.type.methods.singleOrNull { method ->
+                        !Modifier.isStatic(method.modifiers) &&
+                            method.returnTypeName == translatedPost.clazz.name &&
+                            method.paramTypeNames == listOf(postIdClass.name)
+                    }
+                    lookup?.let { field to it }
+                } ?: return@runCatching null
+
+            mapOf(
+                "componentTranslationLoaderField" to componentLoaderField.descriptor,
+                "translationCacheField" to cacheFieldAndMethod.first.descriptor,
+                "translationCacheLookupMethod" to cacheFieldAndMethod.second.descriptor,
+                "translatedPostTextField" to translatedPost.field("text").descriptor,
+                "translatedPostEntityListField" to translatedPost.field("entityList").descriptor,
+            )
+        }.getOrNull()
+
+        private fun discoverParentPostLoader(
+            dexKit: DexKitBridge,
+            shareSheetComponent: ClassData,
+            contextualPostClass: ClassData,
+            postIdClass: ClassData,
+            repliedPostIdField: FieldData,
+        ): Map<String, String>? = runCatching {
+            val componentFieldsByType = shareSheetComponent.fields
+                .filter { !Modifier.isStatic(it.modifiers) }
+                .groupBy { it.typeName }
+
             val repliedPostsLoaderMethod = dexKit.findMethod {
                 matcher {
-                    paramTypes(contextualPost.name, "kotlin.coroutines.jvm.internal.ContinuationImpl")
                     returnType("java.lang.Object")
+                    addUsingField(repliedPostIdField.descriptor, UsingType.Read)
                 }
-            }.filter { method ->
-                val owner = method.declaredClass ?: return@filter false
-                owner.interfaces.any { it.name in componentFieldTypeNames } &&
-                    method.usingFields.any {
-                        it.usingType == FieldUsingType.Read &&
-                            it.field.declaredClassName == canonicalPost.name &&
-                            it.field.typeName == "java.lang.Long"
-                    }
-            }.singleOrNull()
-            val repliedPostsLoaderImpl = repliedPostsLoaderMethod?.declaredClass
-            val repliedPostsLoaderInterface = repliedPostsLoaderImpl?.interfaces
-                ?.filter { it.name in componentFieldTypeNames }
-                ?.singleOrNull()
-            val repliedPostIdFieldName = repliedPostsLoaderMethod?.usingFields
-                ?.filter {
-                    it.usingType == FieldUsingType.Read &&
-                        it.field.declaredClassName == canonicalPost.name &&
-                        it.field.typeName == "java.lang.Long"
-                }
-                ?.map { it.field.name }
-                ?.distinct()
-                ?.singleOrNull()
+            }.singleOrNull { method ->
+                val owner = method.declaredClass ?: return@singleOrNull false
+                contextualPostClass.name in method.paramTypeNames &&
+                    owner.interfaces.any { it.name in componentFieldsByType }
+            } ?: return@runCatching null
 
-            return buildMap {
-                put("externalAppInfo", externalAppInfo.name)
-                put("externalAppClicked", externalAppClicked.name)
-                put("shareSheetEventBase", shareSheetEventBaseName)
-                put("backButtonEvent", backButtonEvent.name)
-                put("screenshotInterface", screenshotInterfaceName)
-                put("shareSheetComponent", shareSheetComponent.name)
-                put("shareSheetUi", shareSheetUi.name)
-                put("shareSheetRootName", shareSheetRoot.name)
-                put("shareSheetRootParams", shareSheetRoot.paramTypeNames.joinToString(","))
-                put("shareSheetBarName", shareSheetBar.name)
-                put("shareSheetBarParams", shareSheetBar.paramTypeNames.joinToString(","))
-                put("contextualPost", contextualPost.name)
-                put("canonicalPost", canonicalPost.name)
-                put("inlineActionEntry", inlineActionEntry.name)
-                put("mediaImage", mediaImage.name)
-                put("mediaGif", mediaGif.name)
-                put("mediaVideo", mediaVideo.name)
-                put("noteWrapper", noteWrapper.name)
-                put("notePost", notePost.name)
-                put("entityList", entityList.name)
-                put("urlEntity", urlEntity.name)
-                put("displayTextRange", displayTextRange.name)
-                if (translationLoaderImpl != null) {
-                    put("translationLoaderImpl", translationLoaderImpl.name)
-                    put("translationLoaderInterface", translationLoaderImpl.interfaces.single().name)
+            val loaderImpl = repliedPostsLoaderMethod.declaredClass ?: return@runCatching null
+            val loaderInterface = loaderImpl.interfaces
+                .singleOrNull { it.name in componentFieldsByType }
+                ?: return@runCatching null
+            val componentLoaderField = componentFieldsByType[loaderInterface.name]?.singleOrNull()
+                ?: return@runCatching null
+            val repoField = loaderImpl.fields
+                .singleOrNull { !Modifier.isStatic(it.modifiers) }
+                ?: return@runCatching null
+
+            val repoCandidates = buildList {
+                add(repoField.type)
+                addAll(
+                    dexKit.findClass {
+                        matcher { addInterface(repoField.typeName) }
+                    },
+                )
+                repliedPostsLoaderMethod.invokes.mapNotNullTo(this) { it.declaredClass }
+            }.distinctBy { it.descriptor }
+
+            val flowMethod = repoCandidates.flatMap { candidate ->
+                candidate.methods.filter { method ->
+                    !Modifier.isStatic(method.modifiers) &&
+                        method.paramTypeNames == listOf(postIdClass.name, "boolean") &&
+                        method.returnTypeName != "void"
                 }
-                if (translatedPost != null) {
-                    put("translatedPost", translatedPost.name)
-                }
-                if (repliedPostsLoaderImpl != null &&
-                    repliedPostsLoaderInterface != null &&
-                    repliedPostIdFieldName != null
+            }.distinctBy { it.descriptor }.singleOrNull() ?: return@runCatching null
+
+            val postIdCtor = postIdClass.methods
+                .singleOrNull { it.isConstructor && it.paramTypeNames == listOf("long") }
+                ?: return@runCatching null
+
+            val flowReturnClass = flowMethod.returnType ?: return@runCatching null
+            val flowInterfaces = collectSuperInterfaces(flowReturnClass)
+            val flowCollectMethod = flowInterfaces.flatMap { flowInterface ->
+                val abstractMethods = flowInterface.methods.filter { Modifier.isAbstract(it.modifiers) }
+                if (abstractMethods.size != 1) return@flatMap emptyList()
+                val candidate = abstractMethods.single()
+                if (candidate.paramCount != 2 ||
+                    candidate.paramTypeNames[1] != "kotlin.coroutines.Continuation" ||
+                    candidate.returnTypeName != "java.lang.Object"
                 ) {
-                    put("repliedPostsLoaderImpl", repliedPostsLoaderImpl.name)
-                    put("repliedPostsLoaderInterface", repliedPostsLoaderInterface.name)
-                    put("repliedPostIdFieldName", repliedPostIdFieldName)
+                    return@flatMap emptyList()
                 }
-            }
-        }
+                val collectorType = dexKit.getClassData(candidate.paramTypeNames[0])
+                    ?: return@flatMap emptyList()
+                val collectorAbstracts = collectorType.methods.filter { Modifier.isAbstract(it.modifiers) }
+                val isFlowCollector = Modifier.isInterface(collectorType.modifiers) &&
+                    collectorAbstracts.singleOrNull()?.let { emit ->
+                        emit.paramTypeNames == listOf("java.lang.Object", "kotlin.coroutines.Continuation") &&
+                            emit.returnTypeName == "java.lang.Object"
+                    } == true
+                if (isFlowCollector) listOf(candidate) else emptyList()
+            }.distinctBy { it.descriptor }.singleOrNull() ?: return@runCatching null
 
-        private fun load(targets: Map<String, String>, classLoader: ClassLoader): ShareSheetTargets {
-            fun cls(key: String): Class<*> = classLoader.loadClass(targets.getValue(key))
+            mapOf(
+                "componentParentLoaderField" to componentLoaderField.descriptor,
+                "loaderRepositoryField" to repoField.descriptor,
+                "postRepositoryFlowMethod" to flowMethod.descriptor,
+                "postIdConstructor" to postIdCtor.descriptor,
+                "flowCollectMethod" to flowCollectMethod.descriptor,
+            )
+        }.getOrNull()
 
-            val externalAppInfoClass = cls("externalAppInfo")
-            val externalAppClickedClass = cls("externalAppClicked")
-            val shareSheetEventBaseClass = cls("shareSheetEventBase")
-            val backButtonEventClass = cls("backButtonEvent")
-            val screenshotInterfaceClass = cls("screenshotInterface")
+        private fun load(
+            targets: Map<String, String>,
+            classLoader: ClassLoader,
+            context: HookContext,
+        ): ShareSheetTargets {
+            fun cls(key: String): Class<*> = DexClass(targets.getValue(key)).getInstance(classLoader)
+            fun method(key: String): Method = DexMethod(targets.getValue(key))
+                .getMethodInstance(classLoader)
+                .apply { isAccessible = true }
+            fun ctor(key: String): Constructor<*> = DexMethod(targets.getValue(key))
+                .getConstructorInstance(classLoader)
+                .apply { isAccessible = true }
+            fun field(key: String): Field = DexField(targets.getValue(key))
+                .getFieldInstance(classLoader)
+                .apply { isAccessible = true }
+
             val shareSheetComponentClass = cls("shareSheetComponent")
-            val shareSheetUiClass = cls("shareSheetUi")
-            val contextualPostClass = cls("contextualPost")
+            val screenshotInterfaceClass = cls("screenshotInterface")
+            val shareSheetRootMethod = method("shareSheetRoot")
+            val rootComponentParamIndex = shareSheetRootMethod.parameterTypes.indexOfFirst {
+                it == shareSheetComponentClass
+            }
+            check(rootComponentParamIndex >= 0) { "XShareSheetComponent param not found in shareSheetRoot" }
 
-            val shareSheetRootParams = parseParamTypes(targets.getValue("shareSheetRootParams"), classLoader)
-            val shareSheetRootMethod = shareSheetUiClass
-                .getDeclaredMethod(targets.getValue("shareSheetRootName"), *shareSheetRootParams)
-                .apply { isAccessible = true }
-
-            val shareSheetBarParams = parseParamTypes(targets.getValue("shareSheetBarParams"), classLoader)
-            val shareSheetBarMethod = shareSheetUiClass
-                .getDeclaredMethod(targets.getValue("shareSheetBarName"), *shareSheetBarParams)
-                .apply { isAccessible = true }
-
-            val screenshotParamIndex = shareSheetBarParams.indexOfFirst { it == screenshotInterfaceClass }
+            val shareSheetBarMethod = method("shareSheetBar")
+            val barParams = shareSheetBarMethod.parameterTypes
+            val appsListParamIndex = barParams.indexOfFirst { List::class.java.isAssignableFrom(it) }
+            check(appsListParamIndex >= 0) { "External apps list param not found in shareSheetBar" }
+            val screenshotParamIndex = barParams.indexOfFirst { it == screenshotInterfaceClass }
             check(screenshotParamIndex >= 0) { "Screenshot state param not found in shareSheetBar" }
-            val composerParamIndex = shareSheetBarParams.indexOfFirst { it.name == COMPOSER_CLASS }
+            val composerParamIndex = barParams.indexOfFirst { it.name == COMPOSER_CLASS }
             check(composerParamIndex >= 0) { "Composer param not found in shareSheetBar" }
 
-            val shareSheetOnEventMethod = shareSheetComponentClass.declaredMethods.filter { method ->
-                !Modifier.isStatic(method.modifiers) &&
-                    method.returnType == Void.TYPE &&
-                    method.parameterTypes.toList() == listOf(shareSheetEventBaseClass)
-            }.requireSingle("XShareSheetComponent onEvent method").apply { isAccessible = true }
+            val shareSheetOnEventMethod = method("shareSheetOnEvent")
+            val externalAppInfoConstructor = ctor("externalAppInfoConstructor")
+            val shareMethodTextConstant = checkNotNull(field("shareMethodTextField").get(null)) {
+                "ShareMethod.Text constant is null"
+            }
+            val externalAppClickedEventClass = cls("externalAppClicked")
+            val externalAppClickedAppField = field("externalAppClickedAppField")
+            val backButtonEventInstance = checkNotNull(field("backButtonEventField").get(null)) {
+                "BackButtonClicked singleton is null"
+            }
+            val componentPostField = field("componentPostField")
 
-            val externalAppInfoConstructor = externalAppInfoClass.declaredConstructors.filter { ctor ->
-                val params = ctor.parameterTypes
-                params.size == 5 &&
-                    params[0] == String::class.java &&
-                    params[1] == String::class.java &&
-                    params[2] == String::class.java &&
-                    params[3] == Drawable::class.java
-            }.requireSingle("ExternalAppInfo 5-arg constructor").apply { isAccessible = true }
-
-            val shareMethodClass = externalAppInfoConstructor.parameterTypes[4]
-            val shareMethodTextConstant = resolveEnumConstant(shareMethodClass, "Text")
-
-            val externalAppClickedAppField = externalAppClickedClass.fieldOfType(externalAppInfoClass)
-            val backButtonEventInstance = backButtonEventClass.declaredFields
-                .filter { Modifier.isStatic(it.modifiers) && it.type == backButtonEventClass }
-                .requireSingle("BackButtonClicked singleton field")
-                .apply { isAccessible = true }
-                .get(null)
-                ?: error("BackButtonClicked singleton is null")
-
-            val componentPostField = shareSheetComponentClass.fieldOfType(contextualPostClass)
-
-            val postModel = PostModelReflector.create(
-                contextualPostClass = contextualPostClass,
+            val postModel = PostModelReflector(
+                contextualPostClass = cls("contextualPost"),
+                contextualCanonicalPostField = field("contextualCanonicalPostField"),
+                contextualRePostedPostField = field("contextualRePostedPostField"),
+                contextualQuotedPostField = field("contextualQuotedPostField"),
+                contextualDisplayQuotedPostField = field("contextualDisplayQuotedPostField"),
+                rePostedCanonicalPostField = field("rePostedCanonicalPostField"),
                 canonicalPostClass = cls("canonicalPost"),
-                inlineActionEntryClass = cls("inlineActionEntry"),
-                mediaImageClass = cls("mediaImage"),
-                mediaGifClass = cls("mediaGif"),
-                mediaVideoClass = cls("mediaVideo"),
-                noteWrapperClass = cls("noteWrapper"),
+                postIdField = field("postIdField"),
+                postIdValueField = field("postIdValueField"),
+                postTextField = field("postTextField"),
+                postTimestampField = field("postTimestampField"),
+                postMediaField = field("postMediaField"),
+                postEntityListField = field("postEntityListField"),
+                postAuthorField = field("postAuthorField"),
+                postRepliedPostIdField = field("postRepliedPostIdField"),
+                postInlineActionsField = field("postInlineActionsField"),
+                postDisplayRangeField = field("postDisplayRangeField"),
+                postNoteField = field("postNoteField"),
+                postStatusUrlMethod = method("postStatusUrlMethod"),
+                minimalUserClass = cls("minimalUser"),
+                minimalUserNameField = field("minimalUserNameField"),
+                minimalUserScreenNameField = field("minimalUserScreenNameField"),
+                minimalUserAvatarField = field("minimalUserAvatarField"),
+                minimalUserVerifiedField = field("minimalUserVerifiedField"),
+                minimalUserShapeField = field("minimalUserShapeField"),
+                profileUserClass = cls("profileUser"),
+                profileUserNameField = field("profileUserNameField"),
+                profileUserScreenNameField = field("profileUserScreenNameField"),
+                profileUserAvatarField = field("profileUserAvatarField"),
+                profileUserVerifiedField = field("profileUserVerifiedField"),
+                profileUserShapeField = field("profileUserShapeField"),
+                noteResultField = field("noteResultField"),
                 notePostClass = cls("notePost"),
-                entityListClass = cls("entityList"),
+                noteTextField = field("noteTextField"),
+                displayRangeStartField = field("displayRangeStartField"),
+                displayRangeEndField = field("displayRangeEndField"),
+                entityListUrlsField = field("entityListUrlsField"),
                 urlEntityClass = cls("urlEntity"),
-                displayTextRangeClass = cls("displayTextRange"),
+                urlEntityUrlField = field("urlEntityUrlField"),
+                urlEntityDisplayUrlField = field("urlEntityDisplayUrlField"),
+                inlineActionEntryClass = cls("inlineActionEntry"),
+                inlineActionTypeField = field("inlineActionTypeField"),
+                inlineActionCountField = field("inlineActionCountField"),
+                mediaBaseClass = cls("mediaBase"),
+                mediaImageClass = cls("mediaImage"),
+                mediaImageUrlField = field("mediaImageUrlField"),
+                mediaImageAspectField = field("mediaImageAspectField"),
+                mediaGifClass = cls("mediaGif"),
+                mediaGifPreviewUrlField = field("mediaGifPreviewUrlField"),
+                mediaGifAspectField = field("mediaGifAspectField"),
+                mediaVideoClass = cls("mediaVideo"),
+                mediaVideoDurationField = field("mediaVideoDurationField"),
+                mediaVideoPreviewImageField = field("mediaVideoPreviewImageField"),
+                mediaVideoPreviewUrlField = field("mediaVideoPreviewUrlField"),
+                mediaVideoAspectField = field("mediaVideoAspectField"),
+                aspectRatioFloatMethod = method("aspectRatioFloatMethod"),
             )
 
-            // 可选：接入 X 内存中的 Grok 翻译缓存（用于把已翻译帖子一起带进分享图）
             var componentTranslationLoaderField: Field? = null
             var translationCacheField: Field? = null
             var translationCacheLookupMethod: Method? = null
             var translatedPostTextField: Field? = null
-
-            val loaderInterfaceName = targets["translationLoaderInterface"]
-            val loaderImplName = targets["translationLoaderImpl"]
-            val translatedPostName = targets["translatedPost"]
-            if (loaderInterfaceName != null && loaderImplName != null && translatedPostName != null) {
+            var translatedPostEntityListField: Field? = null
+            if ("translationCacheLookupMethod" in targets) {
                 runCatching {
-                    val loaderInterface = classLoader.loadClass(loaderInterfaceName)
-                    val loaderImpl = classLoader.loadClass(loaderImplName)
-                    val translatedPostClass = classLoader.loadClass(translatedPostName)
-                    val idType = postModel.postIdGetter.returnType
-
-                    val cacheField = loaderImpl.declaredFields.firstOrNull { field ->
-                        !Modifier.isStatic(field.modifiers) &&
-                            field.type.declaredMethods.any { m ->
-                                !Modifier.isStatic(m.modifiers) &&
-                                    m.returnType == translatedPostClass &&
-                                    m.parameterTypes.toList() == listOf(idType)
-                            }
-                    }?.apply { isAccessible = true }
-
-                    if (cacheField != null) {
-                        val lookup = cacheField.type.declaredMethods.first { m ->
-                            !Modifier.isStatic(m.modifiers) &&
-                                m.returnType == translatedPostClass &&
-                                m.parameterTypes.toList() == listOf(idType)
-                        }.apply { isAccessible = true }
-                        val textField = translatedPostClass.fieldOfType(String::class.java)
-
-                        componentTranslationLoaderField = shareSheetComponentClass.fieldOfType(loaderInterface)
-                        translationCacheField = cacheField
-                        translationCacheLookupMethod = lookup
-                        translatedPostTextField = textField
-                    }
+                    componentTranslationLoaderField = field("componentTranslationLoaderField")
+                    translationCacheField = field("translationCacheField")
+                    translationCacheLookupMethod = method("translationCacheLookupMethod")
+                    translatedPostTextField = field("translatedPostTextField")
+                    translatedPostEntityListField = field("translatedPostEntityListField")
+                }.onFailure { throwable ->
+                    context.xposed.logW(TAG, "Failed to hydrate optional translation cache targets", throwable)
                 }
+            } else {
+                context.xposed.logW(TAG, "Optional translation cache targets missed during discovery")
             }
 
-            // 可选：接入回复父帖链加载器（复用 X 本地帖子仓库）
-            val parentPostLoader = runCatching {
-                val loaderImplName = targets["repliedPostsLoaderImpl"] ?: return@runCatching null
-                val loaderInterfaceName = targets["repliedPostsLoaderInterface"] ?: return@runCatching null
-                val repliedIdName = targets["repliedPostIdFieldName"] ?: return@runCatching null
+            val parentPostLoader = if ("postRepositoryFlowMethod" in targets) {
+                runCatching {
+                    val flowCollectMethod = method("flowCollectMethod")
+                    val emptyContextClass = classLoader.loadClass("kotlin.coroutines.EmptyCoroutineContext")
+                    val emptyContext = emptyContextClass.declaredFields
+                        .first { Modifier.isStatic(it.modifiers) && it.type == emptyContextClass }
+                        .apply { isAccessible = true }
+                        .get(null)!!
 
-                val loaderImplClass = classLoader.loadClass(loaderImplName)
-                val loaderInterfaceClass = classLoader.loadClass(loaderInterfaceName)
-                val componentLoaderField = shareSheetComponentClass.fieldOfType(loaderInterfaceClass)
-                val repoField = loaderImplClass.declaredFields
-                    .filter { !Modifier.isStatic(it.modifiers) }
-                    .requireSingle("RepliedPostsLoader repository field")
-                    .apply { isAccessible = true }
+                    val unitClass = classLoader.loadClass("kotlin.Unit")
+                    val hostUnit = unitClass.declaredFields
+                        .first { Modifier.isStatic(it.modifiers) && it.type == unitClass }
+                        .apply { isAccessible = true }
+                        .get(null)!!
 
-                val postIdClass = postModel.postIdGetter.returnType
-                val postIdConstructor = postIdClass
-                    .getDeclaredConstructor(Long::class.javaPrimitiveType!!)
-                    .apply { isAccessible = true }
-
-                val flowMethod = repoField.type.declaredMethods.filter { m ->
-                    !Modifier.isStatic(m.modifiers) &&
-                        m.parameterTypes.toList() == listOf(postIdClass, Boolean::class.javaPrimitiveType!!)
-                }.requireSingle("PostRepository flow method").apply { isAccessible = true }
-
-                val flowCollectMethod = flowMethod.returnType.methods.filter { m ->
-                    m.name == "collect" && m.parameterCount == 2
-                }.requireSingle("Flow.collect method").apply { isAccessible = true }
-
-                val flowCollectorInterface = flowCollectMethod.parameterTypes[0]
-                val continuationInterface = flowCollectMethod.parameterTypes[1]
-
-                val emptyContextClass = classLoader.loadClass("kotlin.coroutines.EmptyCoroutineContext")
-                val emptyContext = emptyContextClass.declaredFields
-                    .first { Modifier.isStatic(it.modifiers) && it.type == emptyContextClass }
-                    .apply { isAccessible = true }
-                    .get(null)!!
-
-                val unitClass = classLoader.loadClass("kotlin.Unit")
-                val hostUnit = unitClass.declaredFields
-                    .first { Modifier.isStatic(it.modifiers) && it.type == unitClass }
-                    .apply { isAccessible = true }
-                    .get(null)!!
-
-                val repliedIdField = postModel.canonicalPostFieldOnContextual.type
-                    .getDeclaredField(repliedIdName)
-                    .apply { isAccessible = true }
-
-                ParentPostLoader(
-                    componentLoaderField = componentLoaderField,
-                    loaderRepositoryField = repoField,
-                    postRepositoryFlowMethod = flowMethod,
-                    postIdConstructor = postIdConstructor,
-                    flowCollectMethod = flowCollectMethod,
-                    flowCollectorInterface = flowCollectorInterface,
-                    continuationInterface = continuationInterface,
-                    emptyCoroutineContext = emptyContext,
-                    hostUnit = hostUnit,
-                    contextualPostClass = contextualPostClass,
-                    repliedPostIdField = repliedIdField,
-                )
-            }.getOrNull()
+                    ParentPostLoader(
+                        componentLoaderField = field("componentParentLoaderField"),
+                        loaderRepositoryField = field("loaderRepositoryField"),
+                        postRepositoryFlowMethod = method("postRepositoryFlowMethod"),
+                        postIdConstructor = ctor("postIdConstructor"),
+                        flowCollectMethod = flowCollectMethod,
+                        flowCollectorInterface = flowCollectMethod.parameterTypes[0],
+                        continuationInterface = flowCollectMethod.parameterTypes[1],
+                        emptyCoroutineContext = emptyContext,
+                        hostUnit = hostUnit,
+                        contextualPostClass = postModel.contextualPostClass,
+                        repliedPostIdField = postModel.postRepliedPostIdField,
+                    )
+                }.onFailure { throwable ->
+                    context.xposed.logW(TAG, "Failed to hydrate optional parent post loader targets", throwable)
+                }.getOrNull()
+            } else {
+                context.xposed.logW(TAG, "Optional parent post loader targets missed during discovery")
+                null
+            }
 
             return ShareSheetTargets(
                 shareSheetRootMethod = shareSheetRootMethod,
+                rootComponentParamIndex = rootComponentParamIndex,
                 shareSheetBarMethod = shareSheetBarMethod,
+                appsListParamIndex = appsListParamIndex,
                 screenshotParamIndex = screenshotParamIndex,
                 composerParamIndex = composerParamIndex,
                 shareSheetOnEventMethod = shareSheetOnEventMethod,
                 externalAppInfoConstructor = externalAppInfoConstructor,
                 shareMethodTextConstant = shareMethodTextConstant,
-                externalAppClickedEventClass = externalAppClickedClass,
+                externalAppClickedEventClass = externalAppClickedEventClass,
                 externalAppClickedAppField = externalAppClickedAppField,
                 backButtonEventInstance = backButtonEventInstance,
                 componentPostField = componentPostField,
@@ -430,185 +685,202 @@ internal class ShareSheetTargets private constructor(
                 translationCacheField = translationCacheField,
                 translationCacheLookupMethod = translationCacheLookupMethod,
                 translatedPostTextField = translatedPostTextField,
+                translatedPostEntityListField = translatedPostEntityListField,
                 parentPostLoader = parentPostLoader,
                 postModel = postModel,
             )
         }
 
-        private fun resolveEnumConstant(enumClass: Class<*>, name: String): Any {
-            enumClass.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == name }?.let { return it }
-            return enumClass.declaredFields
-                .firstOrNull { Modifier.isStatic(it.modifiers) && it.type == enumClass && it.name == name }
-                ?.apply { isAccessible = true }
-                ?.get(null)
-                ?: error("Enum constant $name not found on ${enumClass.name}")
+        private fun collectSuperInterfaces(root: ClassData): List<ClassData> {
+            val result = LinkedHashMap<String, ClassData>()
+            val queue = ArrayDeque<ClassData>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                current.superClass?.let(queue::add)
+                for (iface in current.interfaces) {
+                    if (result.putIfAbsent(iface.descriptor, iface) == null) {
+                        queue.add(iface)
+                    }
+                }
+            }
+            if (Modifier.isInterface(root.modifiers)) {
+                result.putIfAbsent(root.descriptor, root)
+            }
+            return result.values.toList()
         }
 
-        private fun parseParamTypes(encoded: String, classLoader: ClassLoader): Array<Class<*>> {
-            if (encoded.isEmpty()) return emptyArray()
-            return encoded.split(',').map { loadType(it, classLoader) }.toTypedArray()
-        }
+        private fun hasExternalAppInfoPrefix(params: List<String>): Boolean =
+            params.size >= 5 &&
+                params[0] == "java.lang.String" &&
+                params[1] == "java.lang.String" &&
+                params[2] == "java.lang.String" &&
+                params[3] == "android.graphics.drawable.Drawable"
 
-        private fun loadType(name: String, classLoader: ClassLoader): Class<*> = when (name) {
-            "boolean" -> Boolean::class.javaPrimitiveType!!
-            "byte" -> Byte::class.javaPrimitiveType!!
-            "short" -> Short::class.javaPrimitiveType!!
-            "int" -> Int::class.javaPrimitiveType!!
-            "long" -> Long::class.javaPrimitiveType!!
-            "float" -> Float::class.javaPrimitiveType!!
-            "double" -> Double::class.javaPrimitiveType!!
-            "char" -> Char::class.javaPrimitiveType!!
-            else -> classLoader.loadClass(name)
+        private fun resolveEnumConstantField(enumClass: ClassData, constantName: String): FieldData {
+            val staticFields = enumClass.fields.filter {
+                Modifier.isStatic(it.modifiers) && it.typeName == enumClass.name
+            }
+            staticFields.firstOrNull { it.name == constantName }?.let { return it }
+
+            val clinit = enumClass.methods.singleOrNull { it.isStaticInitializer }
+                ?: error("Missing <clinit> on ${enumClass.name}")
+            val constantIndex = clinit.usingStrings.indexOf(constantName)
+            check(constantIndex >= 0) { "Enum constant string '$constantName' not found in ${enumClass.name}.<clinit>" }
+            val writtenEnumFields = clinit.usingFields
+                .filter {
+                    it.usingType == FieldUsingType.Write &&
+                        Modifier.isStatic(it.field.modifiers) &&
+                        it.field.declaredClassName == enumClass.name &&
+                        it.field.typeName == enumClass.name
+                }
+                .map { it.field }
+                .distinctBy { it.descriptor }
+            check(constantIndex < writtenEnumFields.size) {
+                "Enum field write index $constantIndex out of bounds (${writtenEnumFields.size}) on ${enumClass.name}"
+            }
+            return writtenEnumFields[constantIndex]
         }
     }
 }
 
-/** 封装 ContextualPost / CanonicalPost / Media / InlineAction 等宿主模型反射入口，全部经由类型签名解析。 */
-internal class PostModelReflector private constructor(
+/**
+ * 解析 kotlinx.serialization 生成的 `$serializer`，按 `<clinit>` 注册的未混淆属性名顺序映射至混淆后的模型字段。
+ */
+private class SerializedModelInspection(
+    val serialName: String,
+    val clazz: ClassData,
+    private val fieldsByPropertyName: Map<String, FieldData>,
+) {
+    fun field(propertyName: String): FieldData = checkNotNull(fieldsByPropertyName[propertyName]) {
+        "Serialized property '$propertyName' not found on $serialName (${clazz.name}); available=${fieldsByPropertyName.keys}"
+    }
+}
+
+private fun inspectSerializedModel(dexKit: DexKitBridge, serialName: String): SerializedModelInspection {
+    val initMethod = dexKit.findMethod {
+        matcher {
+            anyOf {
+                add { name("<clinit>") }
+                add { name("<init>") }
+            }
+            usingEqStrings(serialName)
+        }
+    }.requireSingle("$serialName serializer init")
+    val serializer = checkNotNull(initMethod.declaredClass) { "$serialName serializer class missing" }
+
+    val deserialize = serializer.methods.filter {
+        it.name == "deserialize" && it.paramTypeNames == listOf("kotlinx.serialization.encoding.Decoder")
+    }.requireSingle("$serialName deserialize")
+
+    val serialize = serializer.methods.filter {
+        it.name == "serialize" &&
+            it.paramTypeNames == listOf("kotlinx.serialization.encoding.Encoder", "java.lang.Object")
+    }.requireSingle("$serialName serialize")
+
+    val encodedOwners = buildSet {
+        serialize.usingFields
+            .filter { it.usingType == FieldUsingType.Read && !Modifier.isStatic(it.field.modifiers) }
+            .mapTo(this) { it.field.declaredClassName }
+        serialize.invokes
+            .filter { Modifier.isStatic(it.modifiers) && it.paramCount >= 2 }
+            .mapNotNullTo(this) { it.paramTypeNames.firstOrNull() }
+    }
+
+    val syntheticCtor = deserialize.invokes.filter {
+        it.isConstructor &&
+            (encodedOwners.isEmpty() || it.declaredClassName in encodedOwners) &&
+            it.paramTypeNames.firstOrNull() == "int"
+    }.requireSingle("$serialName synthetic serialization constructor")
+
+    val modelClass = checkNotNull(syntheticCtor.declaredClass) { "$serialName model class missing" }
+
+    val initStrings = initMethod.usingStrings
+    val serialNameIndex = initStrings.indexOf(serialName)
+    check(serialNameIndex >= 0) { "$serialName missing from serializer init strings" }
+    val propertyNames = initStrings.subList(serialNameIndex + 1, initStrings.size)
+
+    val writtenFields = syntheticCtor.usingFields
+        .filter {
+            it.usingType == FieldUsingType.Write &&
+                it.field.declaredClassName == modelClass.name &&
+                !Modifier.isStatic(it.field.modifiers)
+        }
+        .map { it.field }
+        .distinctBy { it.descriptor }
+
+    check(writtenFields.size >= propertyNames.size) {
+        "$serialName (${modelClass.name}) synthetic ctor writes ${writtenFields.size} fields, expected >= ${propertyNames.size}"
+    }
+
+    val fieldMap = buildMap(propertyNames.size) {
+        for (index in propertyNames.indices) {
+            put(propertyNames[index], writtenFields[index])
+        }
+    }
+    return SerializedModelInspection(
+        serialName = serialName,
+        clazz = modelClass,
+        fieldsByPropertyName = fieldMap,
+    )
+}
+
+/** 封装 ContextualPost / CanonicalPost / User / Media / InlineAction 等由 `$serializer` 属性名锚定的宿主模型反射入口。 */
+internal class PostModelReflector(
     val contextualPostClass: Class<*>,
-    val canonicalPostFieldOnContextual: Field,
-    val delegatePostFieldOnContextual: Field,
-    val quotedPostFieldsOnContextual: List<Field>,
-    val postIdGetter: Method,
-    val postTextGetter: Method,
-    val postUrlGetter: Method,
-    val postTimestampField: Field?,
-    val postAuthorGetter: Method,
+    val contextualCanonicalPostField: Field,
+    val contextualRePostedPostField: Field,
+    val contextualQuotedPostField: Field,
+    val contextualDisplayQuotedPostField: Field,
+    val rePostedCanonicalPostField: Field,
+    val canonicalPostClass: Class<*>,
+    val postIdField: Field,
+    val postIdValueField: Field,
+    val postTextField: Field,
+    val postTimestampField: Field,
+    val postMediaField: Field,
+    val postEntityListField: Field,
+    val postAuthorField: Field,
+    val postRepliedPostIdField: Field,
+    val postInlineActionsField: Field,
+    val postDisplayRangeField: Field,
     val postNoteField: Field,
+    val postStatusUrlMethod: Method,
+    val minimalUserClass: Class<*>,
+    val minimalUserNameField: Field,
+    val minimalUserScreenNameField: Field,
+    val minimalUserAvatarField: Field,
+    val minimalUserVerifiedField: Field,
+    val minimalUserShapeField: Field,
+    val profileUserClass: Class<*>,
+    val profileUserNameField: Field,
+    val profileUserScreenNameField: Field,
+    val profileUserAvatarField: Field,
+    val profileUserVerifiedField: Field,
+    val profileUserShapeField: Field,
     val noteResultField: Field,
     val notePostClass: Class<*>,
     val noteTextField: Field,
-    val postDisplayRangeField: Field,
-    val postEntityListField: Field,
-    val entityListUrlListFields: List<Field>,
+    val displayRangeStartField: Field,
+    val displayRangeEndField: Field,
+    val entityListUrlsField: Field,
     val urlEntityClass: Class<*>,
-    val postListFields: List<Field>,
+    val urlEntityUrlField: Field,
+    val urlEntityDisplayUrlField: Field,
     val inlineActionEntryClass: Class<*>,
     val inlineActionTypeField: Field,
     val inlineActionCountField: Field,
     val mediaBaseClass: Class<*>,
     val mediaImageClass: Class<*>,
+    val mediaImageUrlField: Field,
+    val mediaImageAspectField: Field,
     val mediaGifClass: Class<*>,
+    val mediaGifPreviewUrlField: Field,
+    val mediaGifAspectField: Field,
     val mediaVideoClass: Class<*>,
-    val mediaAspectRatioGetter: Method?,
-    val aspectRatioFloatGetter: Method?,
-    val videoPreviewImageField: Field?,
-    val videoDurationField: Field?,
-) {
-    companion object {
-        fun create(
-            contextualPostClass: Class<*>,
-            canonicalPostClass: Class<*>,
-            inlineActionEntryClass: Class<*>,
-            mediaImageClass: Class<*>,
-            mediaGifClass: Class<*>,
-            mediaVideoClass: Class<*>,
-            noteWrapperClass: Class<*>,
-            notePostClass: Class<*>,
-            entityListClass: Class<*>,
-            urlEntityClass: Class<*>,
-            displayTextRangeClass: Class<*>,
-        ): PostModelReflector {
-            val postInterface = canonicalPostClass.interfaces.firstOrNull { iface ->
-                iface.methods.any { it.name == "getText" && it.parameterCount == 0 } &&
-                    iface.methods.any { it.name == "getUrl" && it.parameterCount == 0 }
-            } ?: canonicalPostClass
-
-            val canonicalPostField = contextualPostClass.fieldOfType(canonicalPostClass)
-            val delegatePostField = contextualPostClass.fieldsOfType(postInterface).firstOrNull()
-                ?: canonicalPostField
-
-            val quotedPostInterface = contextualPostClass.interfaces.firstOrNull { it != postInterface }
-            val quotedPostFields = if (quotedPostInterface != null) {
-                contextualPostClass.fieldsOfType(quotedPostInterface)
-            } else {
-                emptyList()
-            }
-
-            val postIdGetter = postInterface.getMethod("getId").apply { isAccessible = true }
-            val postTextGetter = postInterface.getMethod("getText").apply { isAccessible = true }
-            val postUrlGetter = postInterface.getMethod("getUrl").apply { isAccessible = true }
-
-            val postTimestampField = canonicalPostClass.declaredFields.firstOrNull { field ->
-                !Modifier.isStatic(field.modifiers) && field.type.name.endsWith(".Instant")
-            }?.apply { isAccessible = true }
-
-            val postAuthorGetter = postInterface.methods.filter { method ->
-                method.parameterCount == 0 &&
-                    method.returnType.methods.any { it.name == "getName" && it.parameterCount == 0 }
-            }.requireSingle("Post author getter").apply { isAccessible = true }
-
-            val postNoteField = canonicalPostClass.fieldOfType(noteWrapperClass)
-            val noteResultBase = checkNotNull(notePostClass.superclass) { "NotePost has no superclass" }
-            val noteResultField = noteWrapperClass.fieldOfType(noteResultBase)
-            val noteTextField = notePostClass.fieldOfType(String::class.java)
-
-            val postDisplayRangeField = canonicalPostClass.fieldOfType(displayTextRangeClass)
-            val postEntityListField = canonicalPostClass.fieldOfType(entityListClass)
-            val entityListUrlListFields = entityListClass.fieldsOfType(List::class.java)
-
-            val postListFields = canonicalPostClass.declaredFields.filter { field ->
-                !Modifier.isStatic(field.modifiers) && Iterable::class.java.isAssignableFrom(field.type)
-            }.onEach { it.isAccessible = true }
-
-            val inlineActionCountField = inlineActionEntryClass.fieldOfType(java.lang.Long::class.java)
-            val inlineActionTypeField = inlineActionEntryClass.declaredFields.filter { field ->
-                !Modifier.isStatic(field.modifiers) &&
-                    field != inlineActionCountField &&
-                    field.type != Boolean::class.javaPrimitiveType
-            }.requireSingle("InlineActionEntry actionType field").apply { isAccessible = true }
-
-            val mediaBaseClass = checkNotNull(mediaImageClass.superclass) { "MediaContentImage has no superclass" }
-            val mediaAspectRatioGetter = mediaBaseClass.methods.firstOrNull { method ->
-                !Modifier.isStatic(method.modifiers) &&
-                    method.parameterCount == 0 &&
-                    method.returnType.declaredMethods.any {
-                        !Modifier.isStatic(it.modifiers) &&
-                            it.parameterCount == 0 &&
-                            it.returnType == Float::class.javaPrimitiveType
-                    }
-            }?.apply { isAccessible = true }
-
-            val aspectRatioFloatGetter = mediaAspectRatioGetter?.returnType?.declaredMethods?.firstOrNull {
-                !Modifier.isStatic(it.modifiers) &&
-                    it.parameterCount == 0 &&
-                    it.returnType == Float::class.javaPrimitiveType
-            }?.apply { isAccessible = true }
-
-            val videoPreviewImageField = mediaVideoClass.fieldsOfType(mediaImageClass).firstOrNull()
-            val videoDurationField = mediaVideoClass.fieldsOfType(Long::class.javaPrimitiveType!!).firstOrNull()
-
-            return PostModelReflector(
-                contextualPostClass = contextualPostClass,
-                canonicalPostFieldOnContextual = canonicalPostField,
-                delegatePostFieldOnContextual = delegatePostField,
-                quotedPostFieldsOnContextual = quotedPostFields,
-                postIdGetter = postIdGetter,
-                postTextGetter = postTextGetter,
-                postUrlGetter = postUrlGetter,
-                postTimestampField = postTimestampField,
-                postAuthorGetter = postAuthorGetter,
-                postNoteField = postNoteField,
-                noteResultField = noteResultField,
-                notePostClass = notePostClass,
-                noteTextField = noteTextField,
-                postDisplayRangeField = postDisplayRangeField,
-                postEntityListField = postEntityListField,
-                entityListUrlListFields = entityListUrlListFields,
-                urlEntityClass = urlEntityClass,
-                postListFields = postListFields,
-                inlineActionEntryClass = inlineActionEntryClass,
-                inlineActionTypeField = inlineActionTypeField,
-                inlineActionCountField = inlineActionCountField,
-                mediaBaseClass = mediaBaseClass,
-                mediaImageClass = mediaImageClass,
-                mediaGifClass = mediaGifClass,
-                mediaVideoClass = mediaVideoClass,
-                mediaAspectRatioGetter = mediaAspectRatioGetter,
-                aspectRatioFloatGetter = aspectRatioFloatGetter,
-                videoPreviewImageField = videoPreviewImageField,
-                videoDurationField = videoDurationField,
-            )
-        }
-    }
-}
+    val mediaVideoDurationField: Field,
+    val mediaVideoPreviewImageField: Field,
+    val mediaVideoPreviewUrlField: Field,
+    val mediaVideoAspectField: Field,
+    val aspectRatioFloatMethod: Method,
+)
