@@ -52,9 +52,10 @@ object SharePostImageHook : TargetHook {
 
         scope.install("share sheet root tracker") {
             val rootMethod = targets.shareSheetRootMethod
+            val componentIndex = targets.rootComponentParamIndex
             if (rootMethod in registered) return@install
             context.xposed.hook(rootMethod).intercept { chain ->
-                val component = chain.getArg(0)
+                val component = chain.getArgs().getOrNull(componentIndex)
                 if (component != null) {
                     activeShareComponent = WeakReference(component)
                 }
@@ -66,6 +67,8 @@ object SharePostImageHook : TargetHook {
 
         scope.install("share sheet item injection") {
             val barMethod = targets.shareSheetBarMethod
+            val listIndex = targets.appsListParamIndex
+            val listParamType = barMethod.parameterTypes[listIndex]
             if (barMethod in registered) return@install
             context.xposed.hook(barMethod).intercept { chain ->
                 LullHookConfig.observeRevision()
@@ -76,7 +79,10 @@ object SharePostImageHook : TargetHook {
                 if (args.getOrNull(targets.screenshotParamIndex) == null) {
                     return@intercept chain.proceed()
                 }
-                val originalList = args.getOrNull(0) as? ArrayList<*> ?: return@intercept chain.proceed()
+                if (!listParamType.isAssignableFrom(ArrayList::class.java)) {
+                    return@intercept chain.proceed()
+                }
+                val originalList = args.getOrNull(listIndex) as? List<*> ?: return@intercept chain.proceed()
                 if (originalList.any { it?.toString()?.contains(ENTRY_SIGNATURE) == true }) {
                     return@intercept chain.proceed()
                 }
@@ -91,9 +97,11 @@ object SharePostImageHook : TargetHook {
                 val updatedList = ArrayList<Any?>(originalList.size + 1)
                 updatedList.add(injectedEntry)
                 updatedList.addAll(originalList)
-                args[0] = updatedList
+                args[listIndex] = updatedList
                 for (index in targets.composerParamIndex + 1 until args.size) {
-                    args[index] = 0
+                    if (args[index] is Int) {
+                        args[index] = 0
+                    }
                 }
                 chain.proceed(args)
             }

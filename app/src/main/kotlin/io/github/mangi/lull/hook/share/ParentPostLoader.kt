@@ -60,7 +60,7 @@ internal class ParentPostLoader(
             classLoader,
             arrayOf(flowCollectorInterface),
         ) { _, method, args ->
-            if (method.name == "emit") {
+            if (method.declaringClass != Any::class.java && method.parameterCount == 2) {
                 val emitted = args?.firstOrNull()
                 val post = unwrapContextualPost(emitted)
                 if (post != null) {
@@ -70,21 +70,22 @@ internal class ParentPostLoader(
                 }
                 hostUnit
             } else {
-                handleObjectMethod(method, args)
+                handleObjectMethod(method)
             }
         }
 
         val continuationProxy = Proxy.newProxyInstance(
             classLoader,
             arrayOf(continuationInterface),
-        ) { _, method, args ->
-            when (method.name) {
-                "getContext" -> emptyCoroutineContext
-                "resumeWith" -> {
+        ) { _, method, _ ->
+            when {
+                method.declaringClass == Any::class.java -> handleObjectMethod(method)
+                method.parameterCount == 0 -> emptyCoroutineContext
+                method.parameterCount == 1 -> {
                     latch.countDown()
                     null
                 }
-                else -> handleObjectMethod(method, args)
+                else -> null
             }
         }
 
@@ -124,7 +125,7 @@ internal class ParentPostLoader(
         return null
     }
 
-    private fun handleObjectMethod(method: Method, args: Array<Any?>?): Any? = when (method.name) {
+    private fun handleObjectMethod(method: Method): Any? = when (method.name) {
         "toString" -> "LullFlowProxy"
         "hashCode" -> System.identityHashCode(this)
         "equals" -> false
