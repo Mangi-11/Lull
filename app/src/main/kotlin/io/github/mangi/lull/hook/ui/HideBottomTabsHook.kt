@@ -11,7 +11,7 @@ import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
 
-/** 根据模块配置隐藏底部导航栏中的指定标签，兼容经典导航栏与玻璃态导航栏，并始终保留首页。 */
+/** 根据模块配置隐藏底部导航栏中的指定标签，独立适配玻璃态导航栏与经典导航栏，并始终保留首页。 */
 object HideBottomTabsHook : TargetHook {
     private const val TAG = "Lull/BottomTabs"
 
@@ -22,24 +22,21 @@ object HideBottomTabsHook : TargetHook {
 
     override fun install(context: HookContext): HookInstallResult {
         val scope = HookInstallScope(name, expectedHooks)
-        val targets = BottomTabsTargets.resolve(context)
 
-        scope.install("classic bottom bar") {
-            installFilter(context, targets, targets.classicBottomBar, targets.classicBadgesIndex, targets.classicComposerIndex)
+        scope.install("glass bottom bar") {
+            installFilter(context, BottomTabsTargets.resolveGlass(context))
         }
-        scope.install("glass bottom bar host") {
-            installFilter(context, targets, targets.glassBottomBarHost, targets.glassBadgesIndex, targets.glassComposerIndex)
+        scope.install("classic bottom bar") {
+            installFilter(context, BottomTabsTargets.resolveClassic(context))
         }
         return scope.result()
     }
 
     private fun installFilter(
         context: HookContext,
-        targets: BottomTabsTargets,
-        method: Method,
-        badgesIndex: Int,
-        composerIndex: Int,
+        target: BottomTabsTargets.BarTarget,
     ) {
+        val method = target.method
         if (method in registered) return
         context.xposed.hook(method).intercept { chain ->
             LullHookConfig.observeRevision()
@@ -47,20 +44,30 @@ object HideBottomTabsHook : TargetHook {
             if (hidden.isEmpty()) return@intercept chain.proceed()
 
             val args = chain.getArgs().toTypedArray()
-            val badgesState = args[badgesIndex] ?: return@intercept chain.proceed()
-            val replacement = targets.filterBadgesState(
-                state = badgesState,
+            val modifiedParamIndex = target.transformArgs(
+                args = args,
                 hiddenTabs = hidden,
                 protectedTabs = LullSettingsSchema.PROTECTED_BOTTOM_TABS,
-            ) ?: return@intercept chain.proceed()
+            )
+            if (modifiedParamIndex < 0) return@intercept chain.proceed()
 
-            args[badgesIndex] = replacement
-            for (index in composerIndex + 1 until args.size) {
-                args[index] = 0
-            }
+            clearComposableChangedSlot(args, target.composerIndex, modifiedParamIndex)
             chain.proceed(args)
         }
         registered.add(method)
         context.xposed.logI(TAG, "Registered on ${method.declaringClass.name}.${method.name}")
+    }
+
+    private fun clearComposableChangedSlot(args: Array<Any?>, composerIndex: Int, paramIndex: Int) {
+        val trailingInts = args.size - (composerIndex + 1)
+        if (paramIndex !in 0 until composerIndex || trailingInts <= 0) return
+        val chunk = paramIndex / 10
+        val maxDefaultInts = (composerIndex + 31) / 32
+        if (chunk == 0 || chunk < trailingInts - maxDefaultInts) {
+            val changedIndex = composerIndex + 1 + chunk
+            val current = args[changedIndex] as? Int ?: return
+            val slotMask = 0b111 shl ((paramIndex % 10) * 3 + 1)
+            args[changedIndex] = current and slotMask.inv()
+        }
     }
 }
