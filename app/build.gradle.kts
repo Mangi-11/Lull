@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val releaseVersionName = "0.1.1"
+val releaseVersionName = "0.1.2"
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.isFile) {
@@ -53,7 +53,7 @@ android {
         applicationId = "io.github.mangi.lull"
         minSdk = 27
         targetSdk = 37
-        versionCode = 2
+        versionCode = 3
         versionName = releaseVersionName
         ndk {
             abiFilters += "arm64-v8a"
