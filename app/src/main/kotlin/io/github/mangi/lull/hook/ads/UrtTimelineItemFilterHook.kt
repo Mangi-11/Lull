@@ -8,9 +8,11 @@ import io.github.mangi.lull.core.HookInstallScope
 import io.github.mangi.lull.core.TargetHook
 import io.github.mangi.lull.core.logD
 import io.github.mangi.lull.core.logI
+import io.github.mangi.lull.core.logW
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 过滤新版 Kotlin serialization URT 时间线模型。
@@ -34,6 +36,7 @@ object UrtTimelineItemFilterHook : TargetHook {
 
     private val registeredMethods =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Method, Boolean>()))
+    private val loggedTransformError = AtomicBoolean(false)
 
     override val name = "UrtTimelineItemFilter"
     override val expectedHooks = 2
@@ -63,7 +66,7 @@ object UrtTimelineItemFilterHook : TargetHook {
         val emitMethod = shape.timelineCollect
         val flowFilterClass = emitMethod.declaringClass
 
-        if (emitMethod in registeredMethods) {
+        if (!registeredMethods.add(emitMethod)) {
             xposed.logI(TAG, "Already registered on ${flowFilterClass.name}.${emitMethod.name}, skip")
             return
         }
@@ -72,7 +75,14 @@ object UrtTimelineItemFilterHook : TargetHook {
             val result = chain.proceed()
             if (!LullHookConfig.state.timelineAdFilter) return@intercept result
             val items = result as? List<*> ?: return@intercept result
-            val filtered = filterTimelineItems(items, shape)
+            val filtered = try {
+                filterTimelineItems(items, shape)
+            } catch (t: Throwable) {
+                if (loggedTransformError.compareAndSet(false, true)) {
+                    xposed.logW(TAG, "Timeline filter aborted on unexpected model shape; keeping original list", t)
+                }
+                return@intercept result
+            }
             if (filtered.changed) {
                 xposed.logD(
                     TAG,
@@ -83,14 +93,13 @@ object UrtTimelineItemFilterHook : TargetHook {
                 result
             }
         }
-        registeredMethods.add(emitMethod)
         xposed.logI(TAG, "Registered timeline flow on ${flowFilterClass.name}.${emitMethod.name}")
     }
 
     private fun installModuleItemsHook(xposed: XposedInterface, shape: UrtModelShape) {
         val getItemsMethod = shape.moduleGetItems
 
-        if (getItemsMethod in registeredMethods) {
+        if (!registeredMethods.add(getItemsMethod)) {
             xposed.logI(TAG, "Already registered on ${shape.moduleClass.simpleName}.${getItemsMethod.name}, skip")
             return
         }
@@ -99,7 +108,14 @@ object UrtTimelineItemFilterHook : TargetHook {
             val result = chain.proceed()
             if (!LullHookConfig.state.timelineAdFilter) return@intercept result
             val items = result as? List<*> ?: return@intercept result
-            val filtered = filterModuleItems(items, shape)
+            val filtered = try {
+                filterModuleItems(items, shape)
+            } catch (t: Throwable) {
+                if (loggedTransformError.compareAndSet(false, true)) {
+                    xposed.logW(TAG, "Module items filter aborted on unexpected model shape; keeping original list", t)
+                }
+                return@intercept items
+            }
             if (!filtered.changed) return@intercept items
 
             xposed.logD(
@@ -108,7 +124,6 @@ object UrtTimelineItemFilterHook : TargetHook {
             )
             filtered.items
         }
-        registeredMethods.add(getItemsMethod)
         xposed.logI(TAG, "Registered module items on ${shape.moduleClass.simpleName}.${getItemsMethod.name}")
     }
 
