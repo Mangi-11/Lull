@@ -11,20 +11,63 @@ import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.wrap.DexClass
 import org.luckypray.dexkit.wrap.DexField
 import org.luckypray.dexkit.wrap.DexMethod
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.util.AbstractList
-import java.util.RandomAccess
 
 internal class DrawerItemsTargets private constructor() {
 
-    internal class FilteredDrawerList(
-        private val delegate: List<Any?>,
-        val revision: Int,
-    ) : AbstractList<Any?>(), RandomAccess {
-        override val size: Int get() = delegate.size
-        override fun get(index: Int): Any? = delegate[index]
+    /**
+     * Tracks config revisions on filtered drawer lists by object identity without wrapping in a
+     * custom `List` subclass, because R8 strengthens some host Composable parameters (such as
+     * `MainLanding` `e0.h`) from `java.util.List` to concrete `java.util.ArrayList`.
+     */
+    internal object DrawerListRevisions {
+        private class IdentityWeakKey : WeakReference<List<*>> {
+            private val hash: Int
+
+            constructor(referent: List<*>) : super(referent) {
+                hash = System.identityHashCode(referent)
+            }
+
+            constructor(referent: List<*>, queue: ReferenceQueue<List<*>>) : super(referent, queue) {
+                hash = System.identityHashCode(referent)
+            }
+
+            override fun hashCode(): Int = hash
+
+            override fun equals(other: Any?): Boolean {
+                if (this === other) return true
+                if (other !is IdentityWeakKey || other.hash != hash) return false
+                val mine = get()
+                return mine != null && mine === other.get()
+            }
+        }
+
+        private val queue = ReferenceQueue<List<*>>()
+        private val revisions = HashMap<IdentityWeakKey, Int>()
+
+        @Synchronized
+        fun <T : List<*>> tag(list: T, revision: Int): T {
+            expunge()
+            revisions[IdentityWeakKey(list, queue)] = revision
+            return list
+        }
+
+        @Synchronized
+        fun revisionOf(list: List<*>): Int? {
+            expunge()
+            return revisions[IdentityWeakKey(list)]
+        }
+
+        private fun expunge() {
+            while (true) {
+                val expired = queue.poll() ?: break
+                revisions.remove(expired)
+            }
+        }
     }
 
     internal class ItemClassifier(private val itemIdMapper: Method) {
@@ -56,9 +99,9 @@ internal class DrawerItemsTargets private constructor() {
             return recognized
         }
 
-        fun filterItems(rawList: List<*>, hidden: Set<String>, revision: Int): List<*> {
+        fun filterItems(rawList: List<*>, hidden: Set<String>, revision: Int): ArrayList<Any?> {
             if (hidden.isEmpty()) {
-                return if (rawList is FilteredDrawerList) ArrayList(rawList) else rawList
+                return DrawerListRevisions.tag(ArrayList<Any?>(rawList), revision)
             }
             val filtered = ArrayList<Any?>(rawList.size)
             for (item in rawList) {
@@ -67,7 +110,7 @@ internal class DrawerItemsTargets private constructor() {
                     filtered.add(item)
                 }
             }
-            return FilteredDrawerList(filtered, revision)
+            return DrawerListRevisions.tag(filtered, revision)
         }
     }
 
@@ -115,10 +158,11 @@ internal class DrawerItemsTargets private constructor() {
     companion object {
         private const val MAPPER_CACHE_NAME = "drawer-items-mapper"
         private const val UI_CACHE_NAME = "drawer-items-ui"
-        internal const val REVISION = 2
+        internal const val REVISION = 3
 
         private const val COMPOSER_TYPE = "androidx.compose.runtime.Composer"
         private const val LIST_TYPE = "java.util.List"
+        private const val ARRAY_LIST_TYPE = "java.util.ArrayList"
         private const val STRING_TYPE = "java.lang.String"
         private const val FUNCTION1_TYPE = "kotlin.jvm.functions.Function1"
         private const val SYNTHETIC_OR_BRIDGE = 0x00001040
@@ -206,7 +250,9 @@ internal class DrawerItemsTargets private constructor() {
                 if (COMPOSER_TYPE !in types || drawerState.name !in types) return@filter false
                 val composerIdx = types.indexOf(COMPOSER_TYPE)
                 val drawerIdx = types.indexOf(drawerState.name)
-                val hasListBeforeComposer = types.take(composerIdx.coerceAtLeast(0)).any { it == LIST_TYPE }
+                val hasListBeforeComposer = types.take(composerIdx.coerceAtLeast(0)).any {
+                    it == LIST_TYPE || it == ARRAY_LIST_TYPE
+                }
                 Modifier.isStatic(method.modifiers) &&
                     composerIdx > 0 &&
                     drawerIdx in 0 until composerIdx &&

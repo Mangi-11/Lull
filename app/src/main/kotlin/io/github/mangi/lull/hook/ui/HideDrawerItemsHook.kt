@@ -74,13 +74,15 @@ object HideDrawerItemsHook : TargetHook {
                     val hidden = LullHookConfig.state.hiddenDrawerItems
                     val args = chain.getArgs().toTypedArray()
 
+                    val paramTypes = method.parameterTypes
                     var modified = false
                     for (listIndex in composable.listIndices) {
                         val currentList = args.getOrNull(listIndex) as? List<*> ?: continue
                         if (!classifier.isDrawerItemsList(currentList)) continue
 
-                        val alreadyCurrent = if (currentList is DrawerItemsTargets.FilteredDrawerList) {
-                            currentList.revision == revision
+                        val taggedRevision = DrawerItemsTargets.DrawerListRevisions.revisionOf(currentList)
+                        val alreadyCurrent = if (taggedRevision != null) {
+                            taggedRevision == revision
                         } else {
                             hidden.isEmpty()
                         }
@@ -89,15 +91,20 @@ object HideDrawerItemsHook : TargetHook {
                         val drawerState = args.getOrNull(composable.drawerStateIndex)
                         val recomputed = installedMapperTarget?.recompute(drawerState)
                         val replacement = if (recomputed != null && classifier.isDrawerItemsList(recomputed)) {
-                            recomputed
+                            DrawerItemsTargets.DrawerListRevisions.tag(
+                                recomputed as? ArrayList<*> ?: ArrayList<Any?>(recomputed),
+                                revision,
+                            )
                         } else {
                             classifier.filterItems(currentList, hidden, revision)
                         }
 
-                        if (replacement != currentList) {
+                        if (replacement != currentList && paramTypes[listIndex].isInstance(replacement)) {
                             args[listIndex] = replacement
                             clearComposableChangedSlot(args, composable.composerIndex, listIndex)
                             modified = true
+                        } else {
+                            DrawerItemsTargets.DrawerListRevisions.tag(currentList, revision)
                         }
                     }
 
