@@ -34,13 +34,14 @@ object SettingsRootHook : TargetHook {
 
     override fun install(context: HookContext): HookInstallResult {
         val scope = HookInstallScope(name, expectedHooks)
-        val targets = SettingsRootTargets.resolve(context)
+        val targetsResult by lazy { runCatching { SettingsRootTargets.resolve(context) } }
 
         scope.install("host activity tracker") {
             HostActivityTracker.ensureInstalled(context)
         }
 
         scope.install("settings root scope") {
+            val targets = targetsResult.getOrThrow()
             val rootRenderer = targets.rootRenderer
             if (rootRenderer in registered) return@install
             context.xposed.hook(rootRenderer).intercept { chain ->
@@ -57,6 +58,7 @@ object SettingsRootHook : TargetHook {
         }
 
         scope.install("settings list transform") {
+            val targets = targetsResult.getOrThrow()
             val listRenderer = targets.listRenderer
             if (listRenderer in registered) return@install
             context.xposed.hook(listRenderer).intercept { chain ->
@@ -64,7 +66,7 @@ object SettingsRootHook : TargetHook {
 
                 LullHookConfig.observeRevision()
                 val args = chain.getArgs().toTypedArray()
-                val state = args[0] ?: return@intercept chain.proceed()
+                val state = args.getOrNull(targets.stateIndex) ?: return@intercept chain.proceed()
                 val sections = targets.readSections(state) ?: return@intercept chain.proceed()
                 if (sections.isEmpty()) return@intercept chain.proceed()
 
@@ -78,7 +80,11 @@ object SettingsRootHook : TargetHook {
                         transformedSections.add(null)
                         continue
                     }
-                    val rawItems = targets.readSectionItems(section).orEmpty()
+                    val rawItems = targets.readSectionItems(section)
+                    if (rawItems == null) {
+                        transformedSections.add(section)
+                        continue
+                    }
                     val filteredItems = ArrayList<Any?>(rawItems.size + 1)
                     if (!injectedLullEntry) {
                         val icon = targets.resolveIcon(appContext, targets.firstIcon(rawItems))
@@ -93,7 +99,7 @@ object SettingsRootHook : TargetHook {
                         injectedLullEntry = true
                     }
                     for (item in rawItems) {
-                        val id = targets.resolveItemId(item)
+                        val id = targets.resolveItemId(item, appContext)
                         if (id == null || id !in hidden) {
                             filteredItems.add(item)
                         }
@@ -101,10 +107,8 @@ object SettingsRootHook : TargetHook {
                     transformedSections.add(targets.copySection(section, filteredItems))
                 }
 
-                args[0] = targets.copyState(state, transformedSections)
-                for (index in targets.composerIndex + 1 until args.size) {
-                    args[index] = 0
-                }
+                args[targets.stateIndex] = targets.copyState(state, transformedSections)
+                clearComposableChangedSlot(args, targets.composerIndex, targets.stateIndex)
                 chain.proceed(args)
             }
             registered.add(listRenderer)
@@ -112,6 +116,19 @@ object SettingsRootHook : TargetHook {
         }
 
         return scope.result()
+    }
+
+    private fun clearComposableChangedSlot(args: Array<Any?>, composerIndex: Int, paramIndex: Int) {
+        val trailingInts = args.size - (composerIndex + 1)
+        if (paramIndex !in 0 until composerIndex || trailingInts <= 0) return
+        val chunk = paramIndex / 10
+        val maxDefaultInts = (composerIndex + 31) / 32
+        if (chunk == 0 || chunk < trailingInts - maxDefaultInts) {
+            val changedIndex = composerIndex + 1 + chunk
+            val current = args[changedIndex] as? Int ?: return
+            val slotMask = 0b111 shl ((paramIndex % 10) * 3 + 1)
+            args[changedIndex] = current and slotMask.inv()
+        }
     }
 
     private fun openModuleSettings(context: HookContext, appContext: Context?) {
