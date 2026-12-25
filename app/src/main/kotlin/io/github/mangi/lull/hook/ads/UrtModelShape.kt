@@ -1,103 +1,139 @@
 package io.github.mangi.lull.hook.ads
 
-import io.github.mangi.lull.core.fieldOfType
-import io.github.mangi.lull.core.fieldsOfType
-import io.github.mangi.lull.core.requireSingle
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** 仅保存已经验证的宿主成员，过滤路径不再访问 DexKit。 */
+/** 仅保存由 DexKit 序列化契约验证后的宿主成员，过滤与复制路径不做启发式字段搜索。 */
 internal class UrtModelShape(
+    val timelineItemClass: Class<*>,
     val postClass: Class<*>,
     val rtbAdClass: Class<*>,
     val userClass: Class<*>,
     val trendClass: Class<*>,
     val moduleClass: Class<*>,
     val moduleItemClass: Class<*>,
-    timelineTrendClass: Class<*>,
-    promotedMetadataClass: Class<*>,
-    clientEventInfoClass: Class<*>,
+    val timelineItemGetEntryId: Method,
+    val timelineItemGetClientEventInfo: Method,
+    val postPromotedMetadata: Field,
+    val rtbAdPromotedMetadata: Field,
+    val userPromotedMetadata: Field,
+    val trendTimelineTrend: Field,
+    val timelineTrendPromotedMetadata: Field,
     val clientEventInfoComponent: Field,
     val moduleInnerContent: Field,
-    private val moduleEntryId: Field,
+    private val moduleFields: List<Field>,
+    private val moduleConstructor: Constructor<*>,
+    val moduleItemItem: Field,
+    val moduleItemIsDispensable: Field,
+    private val moduleItemConstructor: Constructor<*>,
     val timelineCollect: Method,
     val moduleGetItems: Method,
 ) {
-    val timelineItemClass = postClass.interfaces.filter { candidate ->
-        listOf(userClass, trendClass, moduleClass).all(candidate::isAssignableFrom) &&
-            candidate.methods.count { it.parameterCount == 0 && it.returnType == String::class.java } == 1 &&
-            candidate.methods.count { it.parameterCount == 0 && it.returnType == clientEventInfoClass } == 1
-    }.requireSingle("URT timeline item interface")
-
-    val timelineItemGetEntryId = timelineItemClass.getter(String::class.java)
-    val timelineItemGetClientEventInfo = timelineItemClass.getter(clientEventInfoClass)
-    val postPromotedMetadata = postClass.fieldOfType(promotedMetadataClass)
-    val rtbAdPromotedMetadata = rtbAdClass.fieldOfType(promotedMetadataClass)
-    val userPromotedMetadata = userClass.fieldOfType(promotedMetadataClass)
-    val trendTimelineTrend = trendClass.fieldOfType(timelineTrendClass)
-    val timelineTrendPromotedMetadata = timelineTrendClass.fieldOfType(promotedMetadataClass)
-    val moduleItemItem = moduleItemClass.fieldOfType(timelineItemClass)
-    val moduleItemIsDispensable = moduleItemClass.fieldOfType(Boolean::class.javaPrimitiveType!!)
-
-    private val moduleConstructor = moduleClass.declaredConstructors.filter { constructor ->
-        val types = constructor.parameterTypes
-        !constructor.isSynthetic && types.size >= 7 &&
-            types[0] == List::class.java && types[4] == Long::class.javaPrimitiveType &&
-            types[5] == String::class.java && types[6] == clientEventInfoClass
-    }.requireSingle("URT module constructor").apply { isAccessible = true }
-
-    // 按类型及语义锚点将主构造参数映射到实例字段；同类型多字段（List/String）通过 innerContent/entryId 显式区分。
-    private val moduleFields: List<Field> = run {
-        val types = moduleConstructor.parameterTypes
-        val otherLists = moduleClass.fieldsOfType(List::class.java).filter { it != moduleInnerContent }
-        val otherStrings = moduleClass.fieldsOfType(String::class.java).filter { it != moduleEntryId }
-        types.mapIndexed { index, type ->
-            when {
-                index == 0 && type == List::class.java -> moduleInnerContent
-                index == 5 && type == String::class.java -> moduleEntryId
-                type == List::class.java -> otherLists.requireSingle("${moduleClass.name} secondary List field")
-                type == String::class.java -> otherStrings.requireSingle("${moduleClass.name} secondary String field")
-                else -> moduleClass.fieldOfType(type)
-            }
-        }
-    }
-    private val moduleItemConstructor: Constructor<*> = moduleItemClass
-        .getDeclaredConstructor(timelineItemClass, Boolean::class.javaPrimitiveType!!)
-        .apply { isAccessible = true }
+    private val innerContentIndex: Int = moduleFields.indexOf(moduleInnerContent)
+    private val moduleInvoker = ModelConstructorInvoker(moduleConstructor, moduleFields)
+    private val moduleItemFields = listOf(moduleItemItem, moduleItemIsDispensable)
+    private val moduleItemInvoker = ModelConstructorInvoker(moduleItemConstructor, moduleItemFields)
 
     init {
-        require(clientEventInfoComponent.declaringClass == clientEventInfoClass &&
-            clientEventInfoComponent.type == String::class.java &&
-            !Modifier.isStatic(clientEventInfoComponent.modifiers)) { "Invalid client event component field" }
-        require(moduleInnerContent.declaringClass == moduleClass &&
-            moduleInnerContent.type == List::class.java &&
-            !Modifier.isStatic(moduleInnerContent.modifiers)) { "Invalid URT module innerContent field" }
-        require(moduleEntryId.declaringClass == moduleClass &&
-            moduleEntryId.type == String::class.java &&
-            !Modifier.isStatic(moduleEntryId.modifiers)) { "Invalid URT module entryId field" }
-        require(moduleFields.distinct().size == moduleFields.size) { "Duplicate URT module constructor field mapping" }
-        require(moduleGetItems.declaringClass == moduleClass && moduleGetItems.parameterCount == 0 &&
-            moduleGetItems.returnType == List::class.java && !Modifier.isStatic(moduleGetItems.modifiers)) {
-            "Invalid URT module items accessor"
+        require(listOf(postClass, userClass, trendClass, moduleClass).all(timelineItemClass::isAssignableFrom)) {
+            "URT models do not implement resolved TimelineItem interface ${timelineItemClass.name}"
         }
-        require(!Modifier.isStatic(timelineCollect.modifiers) &&
-            timelineCollect.returnType == List::class.java &&
-            timelineCollect.parameterTypes.toList() == listOf(List::class.java)
+        require(
+            timelineItemGetEntryId.declaringClass.isAssignableFrom(timelineItemClass) &&
+                timelineItemGetEntryId.parameterCount == 0 &&
+                timelineItemGetEntryId.returnType == String::class.java,
+        ) { "Invalid TimelineItem entryId getter" }
+        require(
+            timelineItemGetClientEventInfo.declaringClass.isAssignableFrom(timelineItemClass) &&
+                timelineItemGetClientEventInfo.parameterCount == 0 &&
+                timelineItemGetClientEventInfo.returnType == clientEventInfoComponent.declaringClass,
+        ) { "Invalid TimelineItem clientEventInfo getter" }
+        require(
+            clientEventInfoComponent.type == String::class.java &&
+                !Modifier.isStatic(clientEventInfoComponent.modifiers),
+        ) { "Invalid ClientEventInfo.component field" }
+        require(
+            moduleInnerContent.declaringClass == moduleClass &&
+                moduleInnerContent.type == List::class.java &&
+                !Modifier.isStatic(moduleInnerContent.modifiers) &&
+                innerContentIndex >= 0,
+        ) { "Invalid UrtTimelineModule.innerContent field" }
+        require(moduleFields.isNotEmpty() && moduleFields.distinct().size == moduleFields.size) {
+            "Invalid UrtTimelineModule serialized field list"
+        }
+        require(
+            moduleItemItem.declaringClass == moduleItemClass &&
+                moduleItemItem.type == timelineItemClass &&
+                moduleItemIsDispensable.declaringClass == moduleItemClass &&
+                moduleItemIsDispensable.type == Boolean::class.javaPrimitiveType,
+        ) { "Invalid UrtTimelineModuleItem fields" }
+        require(
+            moduleGetItems.declaringClass == moduleClass &&
+                moduleGetItems.parameterCount == 0 &&
+                moduleGetItems.returnType == List::class.java &&
+                !Modifier.isStatic(moduleGetItems.modifiers),
+        ) { "Invalid URT module items accessor" }
+        require(
+            !Modifier.isStatic(timelineCollect.modifiers) &&
+                timelineCollect.returnType == List::class.java &&
+                timelineCollect.parameterTypes.toList() == listOf(List::class.java),
         ) { "Invalid URT timeline list transform" }
     }
 
-    fun copyModule(module: Any, items: List<*>): Any {
-        val arguments = moduleFields.map { it.get(module) }.toTypedArray()
-        arguments[0] = items
-        return moduleConstructor.newInstance(*arguments)
-    }
+    fun copyModule(module: Any, items: List<*>): Any =
+        moduleInvoker.newInstance { index ->
+            if (index == innerContentIndex) items else moduleFields[index].get(module)
+        }
 
     fun copyModuleItem(item: Any, nestedItem: Any): Any =
-        moduleItemConstructor.newInstance(nestedItem, moduleItemIsDispensable.getBoolean(item))
-}
+        moduleItemInvoker.newInstance { index ->
+            if (index == 0) nestedItem else moduleItemIsDispensable.getBoolean(item)
+        }
 
-private fun Class<*>.getter(type: Class<*>): Method = methods.filter {
-    !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && it.returnType == type
-}.requireSingle("${name} getter of ${type.name}").apply { isAccessible = true }
+    /** 兼容 Kotlin data class 主构造器与 kotlinx.serialization 合成 `(seenBitmask..., fields..., marker?)` 构造器。 */
+    private class ModelConstructorInvoker(
+        private val constructor: Constructor<*>,
+        fields: List<Field>,
+    ) {
+        private val fieldCount = fields.size
+        private val bitmaskCount: Int
+        private val hasTrailingMarker: Boolean
+
+        init {
+            val params = constructor.parameterTypes.toList()
+            val fieldTypes = fields.map { it.type }
+            if (params == fieldTypes) {
+                bitmaskCount = 0
+                hasTrailingMarker = false
+            } else {
+                val masks = (fieldCount + 31) / 32
+                require(
+                    params.size in (masks + fieldCount)..(masks + fieldCount + 1) &&
+                        params.take(masks).all { it == Int::class.javaPrimitiveType } &&
+                        params.subList(masks, masks + fieldCount) == fieldTypes,
+                ) { "Constructor $constructor does not match serialized fields $fieldTypes" }
+                bitmaskCount = masks
+                hasTrailingMarker = params.size == masks + fieldCount + 1
+                if (hasTrailingMarker) {
+                    require(!params.last().isPrimitive) {
+                        "Unexpected primitive trailing serialization marker on $constructor"
+                    }
+                }
+            }
+        }
+
+        inline fun newInstance(valueAt: (Int) -> Any?): Any {
+            val totalArgs = bitmaskCount + fieldCount + if (hasTrailingMarker) 1 else 0
+            val args = arrayOfNulls<Any>(totalArgs)
+            for (i in 0 until bitmaskCount) {
+                args[i] = -1
+            }
+            for (i in 0 until fieldCount) {
+                args[bitmaskCount + i] = valueAt(i)
+            }
+            return constructor.newInstance(*args)
+        }
+    }
+}

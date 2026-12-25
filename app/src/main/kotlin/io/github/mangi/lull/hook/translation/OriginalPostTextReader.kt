@@ -1,18 +1,35 @@
 package io.github.mangi.lull.hook.translation
 
-import io.github.mangi.lull.core.fieldOfType
-import io.github.mangi.lull.core.requireSingle
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
-/** 优先使用长帖全文，普通文本作为没有 NotePost 时的回退。 */
-internal class OriginalPostTextReader private constructor(
+/** 优先使用长帖全文，普通文本作为没有 NotePost 时的回退；所有成员均由 DexKit 描述符在发现阶段确定。 */
+internal class OriginalPostTextReader(
     private val postField: Field,
     private val regularTextGetter: Method,
     private val notePostGetter: Method,
     private val noteResultField: Field,
     private val noteTextField: Field,
 ) {
+    init {
+        require(!Modifier.isStatic(postField.modifiers)) { "Invalid presenter post field: $postField" }
+        require(
+            regularTextGetter.declaringClass.isAssignableFrom(postField.type) &&
+                regularTextGetter.parameterCount == 0 &&
+                regularTextGetter.returnType == String::class.java,
+        ) { "Invalid post regular text getter: $regularTextGetter for ${postField.type.name}" }
+        require(
+            notePostGetter.declaringClass.isAssignableFrom(postField.type) &&
+                notePostGetter.parameterCount == 0 &&
+                notePostGetter.returnType == noteResultField.declaringClass,
+        ) { "Invalid post NotePost getter: $notePostGetter for ${postField.type.name}" }
+        require(
+            noteResultField.type.isAssignableFrom(noteTextField.declaringClass) &&
+                noteTextField.type == String::class.java,
+        ) { "Invalid NotePost text fields: $noteResultField -> $noteTextField" }
+    }
+
     fun read(presenter: Any): String? {
         val post = postField.get(presenter) ?: return null
         val regular = regularTextGetter.invoke(post) as? String
@@ -24,20 +41,5 @@ internal class OriginalPostTextReader private constructor(
             null
         }
         return listOfNotNull(noteText, regular).filter(String::isNotBlank).maxByOrNull(String::length)
-    }
-
-    companion object {
-        fun resolve(postField: Field, noteClass: Class<*>, contentClass: Class<*>): OriginalPostTextReader {
-            val postClass = postField.type
-            val noteGetter = postClass.methods.filter { it.parameterCount == 0 && it.returnType == noteClass }
-                .requireSingle("${postClass.name} note post getter").apply { isAccessible = true }
-            return OriginalPostTextReader(
-                postField.apply { isAccessible = true },
-                postClass.getMethod("getText").apply { isAccessible = true },
-                noteGetter,
-                noteClass.fieldOfType(checkNotNull(contentClass.superclass)),
-                contentClass.fieldOfType(String::class.java),
-            )
-        }
     }
 }
