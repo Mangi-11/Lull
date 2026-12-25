@@ -130,6 +130,14 @@ private fun RootSettingsPage(
                 onCheckedChange = LullSettingsRepository::setLocalPremium,
             )
             SettingsSwitchRow(
+                icon = SettingsIcons.Globe,
+                title = stringResource(R.string.settings_force_grok_translation_title),
+                subtitle = stringResource(R.string.settings_force_grok_translation_subtitle),
+                checked = settings.forceGrokTranslation,
+                enabled = editable,
+                onCheckedChange = LullSettingsRepository::setForceGrokTranslation,
+            )
+            SettingsSwitchRow(
                 icon = SettingsIcons.Translate,
                 title = stringResource(R.string.settings_bilingual_translation_title),
                 subtitle = stringResource(R.string.settings_bilingual_translation_subtitle),

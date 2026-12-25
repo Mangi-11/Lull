@@ -77,6 +77,11 @@ object LullSettingsRepository {
         value = enabled,
     ) { it.copy(localPremium = enabled) }
 
+    fun setForceGrokTranslation(enabled: Boolean) = updateBoolean(
+        key = LullSettingsSchema.KEY_FORCE_GROK_TRANSLATION,
+        value = enabled,
+    ) { it.copy(forceGrokTranslation = enabled) }
+
     fun setBilingualTranslation(enabled: Boolean) = updateBoolean(
         key = LullSettingsSchema.KEY_BILINGUAL_TRANSLATION,
         value = enabled,

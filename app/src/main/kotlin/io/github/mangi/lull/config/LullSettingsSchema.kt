@@ -13,6 +13,7 @@ object LullSettingsSchema {
     const val KEY_TIMELINE_AD_FILTER = "timeline_ad_filter"
     const val KEY_HIDE_HOME_UPGRADE = "hide_home_upgrade"
     const val KEY_LOCAL_PREMIUM = "local_premium"
+    const val KEY_FORCE_GROK_TRANSLATION = "force_grok_translation"
     const val KEY_BILINGUAL_TRANSLATION = "bilingual_translation"
     const val KEY_SHARE_POST_IMAGE = "share_post_image"
     const val KEY_UNLOCK_VIDEO_DOWNLOAD = "unlock_video_download"
@@ -30,6 +31,7 @@ data class LullSettingsState(
     val timelineAdFilter: Boolean = true,
     val hideHomeUpgrade: Boolean = true,
     val localPremium: Boolean = true,
+    val forceGrokTranslation: Boolean = true,
     val bilingualTranslation: Boolean = true,
     val sharePostImage: Boolean = true,
     val unlockVideoDownload: Boolean = true,
@@ -42,6 +44,7 @@ data class LullSettingsState(
             timelineAdFilter = prefs.getBoolean(LullSettingsSchema.KEY_TIMELINE_AD_FILTER, true),
             hideHomeUpgrade = prefs.getBoolean(LullSettingsSchema.KEY_HIDE_HOME_UPGRADE, true),
             localPremium = prefs.getBoolean(LullSettingsSchema.KEY_LOCAL_PREMIUM, true),
+            forceGrokTranslation = prefs.getBoolean(LullSettingsSchema.KEY_FORCE_GROK_TRANSLATION, true),
             bilingualTranslation = prefs.getBoolean(LullSettingsSchema.KEY_BILINGUAL_TRANSLATION, true),
             sharePostImage = prefs.getBoolean(LullSettingsSchema.KEY_SHARE_POST_IMAGE, true),
             unlockVideoDownload = prefs.getBoolean(LullSettingsSchema.KEY_UNLOCK_VIDEO_DOWNLOAD, true),
